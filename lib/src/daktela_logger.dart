@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daktela_connector/daktela_connector.dart';
 
 /// Enumerator defining logger verbosity
@@ -11,7 +13,7 @@ class DaktelaLogger {
   final DaktelaLogLevel level;
 
   /// Reports a request timeout with its HTTP method, path (without query), and elapsed time.
-  final void Function(String method, String path, Duration elapsed)? onRequestTimeout;
+  final FutureOr<void> Function(String method, String path, Duration elapsed)? onRequestTimeout;
 
   DaktelaLogger({required this.callback, this.level = DaktelaLogLevel.minimal, this.onRequestTimeout});
 
