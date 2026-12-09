@@ -1,3 +1,7 @@
+# 1.1.2
+
+Add the optional `DaktelaLogger.onRequestTimeout` callback. It reports the HTTP method, request path without query parameters, and elapsed time when a request times out.
+
 # 1.1.1
 
 Version bump. 1.1.0 was published to pub.dev from a working copy instead of the tagged commit.

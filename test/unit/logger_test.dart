@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:daktela_connector/daktela_connector.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -13,6 +17,32 @@ void main() {
       errors.add(error);
       stackTraces.add(stackTrace);
     });
+  });
+
+  test('reports each timed-out request with its own method and path, without query parameters', () async {
+    var events = <String>[];
+    var connector = DaktelaConnector.instance;
+    connector.config = DaktelaConnectorConfig(
+      url: 'example.test',
+      httpClient: MockClient((_) => Completer<http.Response>().future),
+      timeout: Duration.zero,
+      longPollingTimeout: Duration.zero,
+      logger: DaktelaLogger(
+        callback: (_, {error, stackTrace}) {},
+        onRequestTimeout: (method, path, elapsed) {
+          expect(elapsed.isNegative, isFalse);
+          events.add('$method $path');
+        },
+      ),
+    );
+    var requests = [
+      connector.get('events', internalEndpoint: true, longPollingRequest: true, queryParameters: {'accessToken': 'private'}),
+      connector.post('tickets.json', payload: {'secret': 'private'}),
+      connector.put('accounts.json'),
+      connector.delete('contacts.json?secret=private'),
+    ];
+    await Future.wait(requests.map((request) => expectLater(request, throwsA(isA<DaktelaException>()))));
+    expect(events, unorderedEquals(['GET /internal/events', 'POST /api/v6/tickets.json', 'PUT /api/v6/accounts.json', 'DELETE /api/v6/contacts.json']));
   });
 
   test('Logger test', () {
