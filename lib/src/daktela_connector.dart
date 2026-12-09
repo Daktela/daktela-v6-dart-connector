@@ -141,7 +141,7 @@ class DaktelaConnector {
     }
   }
 
-  /// HTTP PUT method
+  /// HTTP DELETE method
   /// [endpoint] - name of endpoint
   /// [queryParameters] - map of query parameters (we recommend you to use [DaktelaQueryMap] to build request's query)
   /// [nestedDecoding] - flag for response decoding (default is true for standard response decoding)
@@ -153,9 +153,10 @@ class DaktelaConnector {
       var client = _config.httpClient ?? http.Client();
       http.Response response = await client.delete(_buildUri(endpoint, queryParameters, internal: internalEndpoint), headers: headers).timeout(_config.timeout);
       if (response.statusCode == 204) {
+        _updateTokensFromCookies(response);
         return DaktelaResponse(response.statusCode, null, null);
       }
-      throw DaktelaException(response.statusCode, _errors.general);
+      return parseResponse(response, nestedDecoding);
     } on TimeoutException catch (e, st) {
       reportTimeout?.call();
       _config.logger?.log('Timeout', error: e, stackTrace: st);
@@ -197,8 +198,47 @@ class DaktelaConnector {
   }
 
   DaktelaResponse parseResponse(http.Response response, bool nestedDecoding) {
-    Map<String, dynamic> body = response.body.isNotEmpty ? jsonDecode(response.body) : {};
-    logResponse(response.statusCode, response.request?.url.toString() ?? '', body);
+    Map<String, dynamic>? decodedBody = _decodeBody(response.body);
+    logResponse(response.statusCode, response.request?.url.toString() ?? '', decodedBody ?? response.body);
+    _updateTokensFromCookies(response);
+
+    // A non-JSON body (e.g. an HTML page from a proxy) still maps to a DaktelaException by status code.
+    Map<String, dynamic> body = decodedBody ?? {};
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      if (decodedBody == null) {
+        throw DaktelaException(response.statusCode, _errors.general);
+      }
+      dynamic result = body['result'];
+      String time = body['_time'] ?? '';
+      int? total = body['total'] is int ? body['total'] : null;
+      if (nestedDecoding && result is Map<String, dynamic>) {
+        total = result['total'];
+        if (result['data'] != null) {
+          result = result['data'];
+        }
+      }
+      return DaktelaResponse(response.statusCode, result, total, time: DateTime.tryParse(time), timeZone: body['_timezone'], headers: response.headers);
+    } else if (response.statusCode == 401) {
+      throw DaktelaUnauthorizedException(_errors.unauthorized);
+    } else if (response.statusCode == 404) {
+      throw DaktelaNotFoundException(_errors.notFound);
+    }
+    String? apiError = _parseApiError(body);
+    throw DaktelaException(response.statusCode, apiError ?? _errors.general);
+  }
+
+  /// Returns the JSON object in [body], `{}` for an empty body, or null when the body is not a JSON object.
+  Map<String, dynamic>? _decodeBody(String body) {
+    if (body.isEmpty) return {};
+    try {
+      var decoded = jsonDecode(body);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void _updateTokensFromCookies(http.Response response) {
     var setCookie = response.headers['set-cookie'];
     if (setCookie != null) {
       String? newAccessToken;
@@ -225,25 +265,6 @@ class DaktelaConnector {
         );
       }
     }
-
-    if (response.statusCode == 200 || response.statusCode == 201) {
-      dynamic result = body['result'];
-      String time = body['_time'] ?? '';
-      int? total = body['total'] is int ? body['total'] : null;
-      if (nestedDecoding && result is Map<String, dynamic>) {
-        total = result['total'];
-        if (result['data'] != null) {
-          result = result['data'];
-        }
-      }
-      return DaktelaResponse(response.statusCode, result, total, time: DateTime.tryParse(time), timeZone: body['_timezone'], headers: response.headers);
-    } else if (response.statusCode == 401) {
-      throw DaktelaUnauthorizedException(_config.errors?.unauthorized ?? '');
-    } else if (response.statusCode == 404) {
-      throw DaktelaNotFoundException(_config.errors?.notFound ?? '');
-    }
-    String? apiError = _parseApiError(body);
-    throw DaktelaException(response.statusCode, apiError ?? _errors.general);
   }
 
   String? _parseApiError(Map<String, dynamic> body) {

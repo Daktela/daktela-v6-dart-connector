@@ -1,3 +1,11 @@
+# 1.1.3
+
+Fixed:
+- Security: a custom `httpClient` is no longer dropped when the server rotates the access or refresh token. Until now, the first rotation replaced it with the default `http.Client()`, so custom CA trust or certificate pinning silently stopped applying. `DaktelaConnectorConfig.copyWith` now keeps it and also accepts a new one.
+- `delete()` handles responses like the other methods: 401 throws `DaktelaUnauthorizedException`, 404 throws `DaktelaNotFoundException`, the API's error message is kept, and a token rotated through `Set-Cookie` is applied (also on 204). A 200 or 201 response is now returned as a success instead of an error.
+- 401 and 404 errors fall back to the default messages ("Invalid credentials", "Page not found") instead of an empty string when no custom `DaktelaErrorMessages` are configured.
+- A response body that is not a JSON object (for example an HTML error page from a proxy, or a JSON array) now throws `DaktelaException` with the response status code instead of a raw `FormatException` or `TypeError`. This includes 200 and 201 responses, which throw `DaktelaException` with that 2xx status code.
+
 # 1.1.2
 
 Add the optional `DaktelaLogger.onRequestTimeout` callback. It reports the HTTP method, request path without query parameters, and elapsed time when a request times out.
