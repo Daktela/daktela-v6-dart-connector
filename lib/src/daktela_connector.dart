@@ -163,15 +163,15 @@ class DaktelaConnector {
     }
   }
 
-  void Function()? _startTimeoutReport(String method, String endpoint, bool internal) {
-    var callback = _config.logger?.onRequestTimeout;
-    if (callback == null) return null;
+  void Function()? _startTimeoutReport(String method, String endpoint, bool internalEndpoint) {
+    var onRequestTimeout = _config.logger?.onRequestTimeout;
+    if (onRequestTimeout == null) return null;
     var timer = Stopwatch()..start();
     return () {
       var elapsed = timer.elapsed;
       var path = endpoint.split(RegExp('[?#]')).first;
       // A telemetry failure must not replace the request's timeout exception.
-      Future<void>.microtask(() => callback(method, '/${internal ? _internalPrefix : _apiPrefix}$path', elapsed)).ignore();
+      Future<void>.microtask(() => onRequestTimeout(method, '/${internalEndpoint ? _internalPrefix : _apiPrefix}$path', elapsed)).ignore();
     };
   }
 
