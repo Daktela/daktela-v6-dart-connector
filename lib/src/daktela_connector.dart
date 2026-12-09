@@ -88,12 +88,14 @@ class DaktelaConnector {
   Future<DaktelaResponse> get(String endpoint, {Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false, bool longPollingRequest = false}) async {
     Map<String, String> headers = prepareHeaders();
     logRequest('GET', endpoint, null, queryParameters, headers);
+    var reportTimeout = _startTimeoutReport('GET', endpoint, internalEndpoint);
     try {
       var client = _config.httpClient ?? http.Client();
       http.Response response =
           await client.get(_buildUri(endpoint, queryParameters, internal: internalEndpoint), headers: headers).timeout(longPollingRequest ? _config.longPollingTimeout : _config.timeout);
       return parseResponse(response, nestedDecoding);
     } on TimeoutException catch (e, st) {
+      reportTimeout?.call();
       _config.logger?.log('Timeout', error: e, stackTrace: st);
       throw DaktelaException(0, _errors.timeout);
     }
@@ -107,11 +109,13 @@ class DaktelaConnector {
   Future<DaktelaResponse> post(String endpoint, {Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
     Map<String, String> headers = prepareHeaders(headers: _contentTypeJson);
     logRequest('POST', endpoint, payload, queryParameters, headers);
+    var reportTimeout = _startTimeoutReport('POST', endpoint, internalEndpoint);
     try {
       var client = _config.httpClient ?? http.Client();
       http.Response response = await client.post(_buildUri(endpoint, queryParameters, internal: internalEndpoint), body: jsonEncode(payload), headers: headers).timeout(_config.timeout);
       return parseResponse(response, nestedDecoding);
     } on TimeoutException catch (e, st) {
+      reportTimeout?.call();
       _config.logger?.log('Timeout', error: e, stackTrace: st);
       throw DaktelaException(0, _errors.timeout);
     }
@@ -125,11 +129,13 @@ class DaktelaConnector {
   Future<DaktelaResponse> put(String endpoint, {Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
     Map<String, String> headers = prepareHeaders(headers: _contentTypeJson);
     logRequest('PUT', endpoint, payload, queryParameters, headers);
+    var reportTimeout = _startTimeoutReport('PUT', endpoint, internalEndpoint);
     try {
       var client = _config.httpClient ?? http.Client();
       http.Response response = await client.put(_buildUri(endpoint, queryParameters, internal: internalEndpoint), body: jsonEncode(payload), headers: headers).timeout(_config.timeout);
       return parseResponse(response, nestedDecoding);
     } on TimeoutException catch (e, st) {
+      reportTimeout?.call();
       _config.logger?.log('Timeout', error: e, stackTrace: st);
       throw DaktelaException(0, _errors.timeout);
     }
@@ -142,6 +148,7 @@ class DaktelaConnector {
   Future<DaktelaResponse> delete(String endpoint, {Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
     Map<String, String> headers = prepareHeaders();
     logRequest('DELETE', endpoint, null, queryParameters, headers);
+    var reportTimeout = _startTimeoutReport('DELETE', endpoint, internalEndpoint);
     try {
       var client = _config.httpClient ?? http.Client();
       http.Response response = await client.delete(_buildUri(endpoint, queryParameters, internal: internalEndpoint), headers: headers).timeout(_config.timeout);
@@ -150,9 +157,22 @@ class DaktelaConnector {
       }
       throw DaktelaException(response.statusCode, _errors.general);
     } on TimeoutException catch (e, st) {
+      reportTimeout?.call();
       _config.logger?.log('Timeout', error: e, stackTrace: st);
       throw DaktelaException(0, _errors.timeout);
     }
+  }
+
+  void Function()? _startTimeoutReport(String method, String endpoint, bool internalEndpoint) {
+    var onRequestTimeout = _config.logger?.onRequestTimeout;
+    if (onRequestTimeout == null) return null;
+    var timer = Stopwatch()..start();
+    return () {
+      var elapsed = timer.elapsed;
+      var path = endpoint.split(RegExp('[?#]')).first;
+      // A telemetry failure must not replace the request's timeout exception.
+      Future<void>.microtask(() => onRequestTimeout(method, '/${internalEndpoint ? _internalPrefix : _apiPrefix}$path', elapsed)).ignore();
+    };
   }
 
   Uri _buildUri(String endpoint, Map<String, dynamic>? query, {bool internal = false}) => Uri.https(_config.url, '${internal ? _internalPrefix : _apiPrefix}$endpoint', _enrichQueryParams(query));

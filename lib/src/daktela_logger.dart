@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daktela_connector/daktela_connector.dart';
 
 /// Enumerator defining logger verbosity
@@ -10,7 +12,10 @@ class DaktelaLogger {
   final Function(String message, {Object? error, StackTrace? stackTrace}) callback;
   final DaktelaLogLevel level;
 
-  DaktelaLogger({required this.callback, this.level = DaktelaLogLevel.minimal});
+  /// Reports a request timeout with its HTTP method, path (without query), and elapsed time.
+  final FutureOr<void> Function(String method, String path, Duration elapsed)? onRequestTimeout;
+
+  DaktelaLogger({required this.callback, this.level = DaktelaLogLevel.minimal, this.onRequestTimeout});
 
   void log(String message, {Object? error, StackTrace? stackTrace, DaktelaLogLevel? logLevel}) {
     if (logLevel != null && (logLevel == DaktelaLogLevel.off || Enum.compareByIndex(level, logLevel) < 0)) {
