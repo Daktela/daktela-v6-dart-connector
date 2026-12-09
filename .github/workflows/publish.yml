@@ -1,0 +1,50 @@
+name: Publish to pub.dev
+
+# Publishes the package when a version tag (e.g. 1.1.3) is pushed.
+# pub.dev side: package Admin tab > Automated publishing > GitHub Actions,
+# repository Daktela/daktela-v6-dart-connector, tag pattern {{version}}.
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify tag, analyze and unit tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d # v1
+
+      - name: Tag must match the pubspec version
+        run: |
+          version=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml)
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pubspec.yaml version $version"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: dart pub get
+
+      - name: Analyze
+        run: dart analyze
+
+      - name: Unit tests
+        run: dart test test/unit
+
+  publish:
+    needs: [verify]
+    permissions:
+      id-token: write # Required for OIDC token minting
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1
+    with:
+      use-flutter: false
+      environment: pub.dev
