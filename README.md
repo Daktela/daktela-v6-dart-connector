@@ -26,10 +26,10 @@ Configuration for `DaktelaConnector` with options:
   * `DaktelaAuthType.cookie` - token via Cookie header (c_user)
   * `DaktelaAuthType.queryParam` - token in URL query parameter
 * `cookieAuth` - **@deprecated** use `authType` instead. Used only when `authType` is not set: `true` sends the access token in the Cookie header (same as `DaktelaAuthType.cookie`), `false` (default) sends it in the X-AUTH-TOKEN header (same as `DaktelaAuthType.header`). Before version 1.1.0, `false` meant the token was added to the query parameters; use `DaktelaAuthType.queryParam` for that,
-* `httpClient` - custom `http.Client` (for example with custom certificates). When not set, the connector creates one default client and reuses it for all requests,
+* `httpClient` - custom `http.Client` (for example with custom certificates). When not set, the connector creates one default client per zone and reuses it (a client provided through `http.runWithClient` is respected),
 * `acceptLanguage` - Accept-Language header value
 * `clientTimeZone` - client time zone (IANA TZ format, e.g. 'Europe/Prague'). NOTE: time zone is client's time zone so it's applied for authorized requests only.
-* `logger` - instance of `DaktelaLogger` that allows you to implement custom logging method. Access tokens, refresh tokens and passwords are replaced with `***` in log messages,
+* `logger` - instance of `DaktelaLogger` that allows you to implement custom logging method. Credentials are replaced with `***` in log messages: the auth header and cookies, `accessToken` in URLs, the current token values, values of keys containing `password`, `token` or `secret`, and the token returned by login,
 * `errors` - instance of `DaktelaErrorMessages` for overriding default error messages defined by connector (`general`, `timeout`, `unauthorized`, `notFound`, `connection`).
 
 ```dart
@@ -72,7 +72,7 @@ Methods parameters:
 
 Standard response from server is an instance of `DaktelaResponse` with properties `statusCode` (`int`), `result` (`dynamic`) and `total` (`int?`).
 
-Request may throw an exception `DaktelaException` or its subclasses (`DaktelaUnauthorizedException`, `DaktelaNotFoundException`, `DaktelaConnectionException`). `DaktelaConnectionException` means the request got no response at all (no network, refused or reset connection, TLS failure); like a timeout, it has `statusCode` 0.
+Request may throw an exception `DaktelaException` or its subclasses (`DaktelaUnauthorizedException`, `DaktelaNotFoundException`, `DaktelaConnectionException`). `DaktelaConnectionException` means the request got no response at all (no network, refused or reset connection, TLS failure); like a timeout, it has `statusCode` 0, and its `cause` holds the original error with credentials removed.
 
 ```dart
 var connector = DaktelaConnector.instance..config = config;
