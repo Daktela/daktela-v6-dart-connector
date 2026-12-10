@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 /// Configuration used in [DaktelaConnector]
 /// [url] - URL of Daktela instance
 /// [accessToken] - user's access token used for authentication
+/// [httpClient] - custom HTTP client (e.g. with custom certificates). If null, the connector creates one default client and reuses it.
 /// [timeout] - request timeout
 /// [longPollingTimeout] - in case you implement your custom app pull data worker, you are allowed to set long polling requests timeout
 /// [userAgent] - your app user agent
@@ -99,16 +100,19 @@ class DaktelaConnectorConfig {
 /// [timeout] - timeout error message
 /// [unauthorized] - unauthorized error message
 /// [notFound] - not found error message (when you are trying to reach not existing model)
+/// [connection] - connection error message (the request didn't get a response, e.g. no network or a TLS failure)
 class DaktelaErrorMessages {
   final String general;
   final String timeout;
   final String unauthorized;
   final String notFound;
+  final String connection;
 
   DaktelaErrorMessages({
     this.general = 'Something went wrong',
     this.timeout = 'Time limit exceeded',
     this.unauthorized = 'Invalid credentials',
     this.notFound = 'Page not found',
+    this.connection = 'Connection failed',
   });
 }
