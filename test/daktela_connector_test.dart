@@ -70,7 +70,7 @@ void main() {
     expect(data['user']['_sys']['accessToken'], accessToken);
   });
 
-  test('Access token test (query param - default)', () async {
+  test('Access token test (query param)', () async {
     var connector = DaktelaConnector.instance..config = DaktelaConnectorConfig(url: instance, accessToken: accessToken, authType: DaktelaAuthType.queryParam);
     var response = await connector.get('whoim.json');
     expect(response.statusCode, 200);

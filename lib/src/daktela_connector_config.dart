@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 /// Configuration used in [DaktelaConnector]
 /// [url] - URL of Daktela instance
 /// [accessToken] - user's access token used for authentication
+/// [httpClient] - custom HTTP client (e.g. with custom certificates). If null, the connector creates one default client and reuses it.
 /// [timeout] - request timeout
 /// [longPollingTimeout] - in case you implement your custom app pull data worker, you are allowed to set long polling requests timeout
 /// [userAgent] - your app user agent
