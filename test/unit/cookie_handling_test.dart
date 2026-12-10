@@ -71,8 +71,10 @@ void main() {
     });
 
     test('valid cookies are applied, also when several are combined into one header', () async {
-      var config = await afterResponseWith('c_user=new-access; expires=Thu, 01-Jan-2099 00:00:00 GMT; Max-Age=31536000; path=/; HttpOnly, '
-          'c_refresh_token=new-refresh; expires=Thu, 01 Jan 2099 00:00:00 GMT; path=/; HttpOnly');
+      var config = await afterResponseWith(
+        'c_user=new-access; expires=Thu, 01-Jan-2099 00:00:00 GMT; Max-Age=31536000; path=/; HttpOnly, '
+        'c_refresh_token=new-refresh; expires=Thu, 01 Jan 2099 00:00:00 GMT; path=/; HttpOnly',
+      );
       expect(config.accessToken, 'new-access');
       expect(config.refreshToken, 'new-refresh');
     });
@@ -138,7 +140,11 @@ void main() {
         var status = name == 'DELETE (204)' ? 204 : 200;
 
         test('$name: another instance does not get its token', () async {
-          await rotateDuringSwitch(request, (_) => DaktelaConnectorConfig(url: 'tenant-b.test', accessToken: 'token-b'), status: status);
+          await rotateDuringSwitch(
+            request,
+            (_) => DaktelaConnectorConfig(url: 'tenant-b.test', accessToken: 'token-b'),
+            status: status,
+          );
           expect([connector.config.url, connector.config.accessToken, connector.config.refreshToken], ['tenant-b.test', 'token-b', null]);
         });
 
@@ -153,6 +159,44 @@ void main() {
         expect(connector.config.accessToken, 'token-relogin');
         await rotateDuringSwitch(requests['GET (long poll)']!, (a) => a.copyWith(refreshToken: 'refresh-relogin'));
         expect([connector.config.accessToken, connector.config.refreshToken], ['token-a', 'refresh-relogin']);
+      });
+
+      test('a login of another user starts a new session, even when its response already set the new token', () async {
+        for (var setNewToken in <DaktelaConnectorConfig Function(DaktelaConnectorConfig current)>[
+          (current) => current.copyWith(accessToken: 'token-b'),
+          (current) => DaktelaConnectorConfig(url: current.url, accessToken: 'token-b', httpClient: current.httpClient),
+        ]) {
+          var longPoll = Completer<http.Response>();
+          connector.config = DaktelaConnectorConfig(
+            url: 'example.test',
+            accessToken: 'token-a',
+            httpClient: MockClient(
+              (request) => request.url.path.endsWith('login.json') ? Future.value(http.Response('{"result": "token-b"}', 200, headers: {'set-cookie': 'c_user=token-b; path=/'})) : longPoll.future,
+            ),
+          );
+          var userAPoll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
+          // User B logs in on the same instance; the server already sets B's token on the login response.
+          var login = await connector.post('login.json', payload: {'username': 'b', 'password': 'pw', 'only_token': 1});
+          connector.config = setNewToken(connector.config);
+          expect(login.result, 'token-b');
+          longPoll.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-a-rotated'}));
+          await userAPoll;
+          expect(connector.config.accessToken, 'token-b');
+        }
+      });
+
+      test('a failed login does not end the current session', () async {
+        var longPoll = Completer<http.Response>();
+        connector.config = DaktelaConnectorConfig(
+          url: 'example.test',
+          accessToken: 'token-a',
+          httpClient: MockClient((request) => request.url.path.endsWith('login.json') ? Future.value(http.Response('{"error": ["Invalid credentials"]}', 401)) : longPoll.future),
+        );
+        var poll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
+        await expectLater(connector.post('login.json', payload: {'username': 'b', 'password': 'wrong'}), throwsA(isA<DaktelaUnauthorizedException>()));
+        longPoll.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-a-rotated'}));
+        await poll;
+        expect(connector.config.accessToken, 'token-a-rotated');
       });
     });
 

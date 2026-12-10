@@ -281,13 +281,15 @@ class DaktelaConnector {
   }
 
   /// Replaces with `***`, wherever they appear in [text]:
-  /// - the value of every `name=value` query parameter whose name is sensitive (see [_isSensitiveKey]), e.g.
-  ///   `accessToken=` in a logged URL or in an HTML error page;
+  /// - the value of every `name=value` pair whose name is sensitive (see [_isSensitiveKey] and [_queryParameter]),
+  ///   e.g. `accessToken=` in a logged URL or in an HTML error page;
   /// - the values of `c_user=` and `c_refresh_token=` cookies;
   /// - the current access and refresh token values and [secrets], as is and percent-encoded, longest first. Only
   ///   values of 8 or more characters: a short value (e.g. a placeholder) would blank out unrelated text.
+  /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`) is only redacted
+  /// by the token value pass.
   String _redactText(String text, [Iterable<String> secrets = const []]) {
-    var redacted = text.replaceAllMapped(_queryParameter, (match) => _isSensitiveKey(_decodeName(match[2]!)) ? '${match[1]}${match[2]}=$_redacted' : match[0]!);
+    var redacted = text.replaceAllMapped(_queryParameter, (match) => _isSensitiveKey(_decodeName(match[2]!)) ? '${match[1]}$_redacted' : match[0]!);
     redacted = redacted.replaceAllMapped(_tokenCookieInText, (match) => '${match[1]}=$_redacted');
     var forms = <String>{};
     for (var secret in [..._currentTokens, ...secrets]) {
@@ -302,10 +304,13 @@ class DaktelaConnector {
     return redacted;
   }
 
+  /// Logging must never throw: a malformed escape (`bad%`) or one that isn't UTF-8 (`jm%E9no`) keeps the raw name.
   static String _decodeName(String name) {
     try {
       return Uri.decodeQueryComponent(name);
     } on ArgumentError {
+      return name;
+    } on FormatException {
       return name;
     }
   }
@@ -317,20 +322,22 @@ class DaktelaConnector {
 
   static final _loginPath = RegExp(r'/login(\.json)?$');
 
-  /// A `name=value` pair after `?`, `&` or `;` (so `&amp;` in HTML too). Group 1 is the separator, 2 the name.
-  static final _queryParameter = RegExp(r'''([?&;])([^=&;#?\s"'<>]+)=[^&#\s"'<>]*''');
+  /// A `name=value` pair at the start of the text or after whitespace, `?`, `&` or `;` (so `&amp;` in HTML too), or
+  /// after an encoded `?` or `&` (`%3F`, `%26`; e.g. an endpoint with its own `?`, which Uri.https encodes). A quoted
+  /// value is taken whole. Group 1 is everything before the value, group 2 the name.
+  static final _queryParameter = RegExp(r'''((?:^|[?&;\s]|%3[Ff]|%26)([^=&;#?\s"'<>]+)=)(?:"[^"]*"|'[^']*'|[^&#\s"'<>]*)''');
   static final _tokenInCookie = RegExp(r'\b(c_user|c_refresh_token)=[^;]*');
-  static final _tokenCookieInText = RegExp(r'''\b(c_user|c_refresh_token)=[^;,\s"'<>&]*''');
+  static final _tokenCookieInText = RegExp(r'''\b(c_user|c_refresh_token)=(?:"[^"]*"|[^;,\s"'<>&]*)''');
 
-  static final _nameSeparators = RegExp(r'[-_\s]');
+  static final _notAlphanumeric = RegExp('[^a-z0-9]');
   static const _sensitiveNameParts = ['password', 'passwd', 'pwd', 'token', 'secret', 'credential', 'authorization', 'apikey'];
 
   /// Keys whose values are never logged: names that contain password, passwd, pwd, token, secret, credential,
-  /// authorization or api key, in any letter case and with or without `_` or `-` (accessToken, refresh_token,
-  /// sip_password, X-AUTH-TOKEN, api_key, ...), and `pass`.
+  /// authorization or api key, or end with pass, in any letter case and ignoring other characters than letters and
+  /// digits (accessToken, refresh_token, sip_password, X-AUTH-TOKEN, api_key, user[pass], ...), and `c_user`.
   static bool _isSensitiveKey(Object? key) {
-    var name = '$key'.toLowerCase().replaceAll(_nameSeparators, '');
-    return name == 'pass' || _sensitiveNameParts.any(name.contains);
+    var name = '$key'.toLowerCase().replaceAll(_notAlphanumeric, '');
+    return name == 'cuser' || name.endsWith('pass') || _sensitiveNameParts.any(name.contains);
   }
 
   /// Returns a copy of [value] with the values of sensitive keys replaced, at any depth of maps and lists.
@@ -357,9 +364,16 @@ class DaktelaConnector {
   /// client attached the request to the response.
   DaktelaResponse _parseResponse(http.Response response, bool nestedDecoding, Uri? requestUri, _SentWith sent) {
     Map<String, dynamic>? decodedBody = _decodeBody(response.body);
-    var secrets = [...sent.tokens, for (var cookie in _tokenCookies(response)) cookie.value];
-    _logResponse(response.statusCode, '${requestUri ?? ''}', _loginPath.hasMatch(requestUri?.path ?? ''), decodedBody ?? response.body, secrets);
+    var isLogin = _loginPath.hasMatch(requestUri?.path ?? '');
+    // Tokens before logging, so nothing that goes wrong while logging can lose a rotation.
     _updateTokensFromCookies(response, sent.generation);
+    if (isLogin && (response.statusCode == 200 || response.statusCode == 201)) {
+      // A login starts a new session, maybe of another user. Responses to requests sent before it must not rotate its
+      // tokens, even when the app then sets a config that looks unchanged because this response already set them.
+      _configGeneration++;
+    }
+    var secrets = [...sent.tokens, for (var cookie in _tokenCookies(response)) cookie.value];
+    _logResponse(response.statusCode, '${requestUri ?? ''}', isLogin, decodedBody ?? response.body, secrets);
 
     // A non-JSON body (e.g. an HTML page from a proxy) still maps to a DaktelaException by status code.
     Map<String, dynamic> body = decodedBody ?? {};

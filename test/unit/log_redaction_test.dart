@@ -158,7 +158,35 @@ void main() {
     expect(allLogs(), contains('accessToken=*** on node-7'));
   });
 
-  test('a token the response rotates is redacted although it is logged before it is applied', () async {
+  test('a name with an invalid percent-escape (not UTF-8) in a logged URL neither breaks the request nor loses a rotation', () async {
+    // Text from outside (an e-mail, a chat) can contain such URLs; logging must never throw.
+    const url = 'https://shop.example/?jm%E9no=Jan&%FF=1&bad%=2';
+    configure(body: '{"result": {"note": "$url"}}', headers: {'set-cookie': 'c_user=rotated-token-123; path=/'});
+    await connector.post('notes.json', payload: {'text': url});
+    await connector.get('notes.json', queryParameters: {'q': url});
+    expect(connector.config.accessToken, 'rotated-token-123');
+    expect(allLogs(), contains('jm%E9no=Jan'));
+  });
+
+  test('c_user values are redacted as keys too', () async {
+    configure();
+    await connector.post('users.json', queryParameters: {'c_user': 'shorttk'}, payload: {'c_user': 'other-user-cookie'});
+    expect(allLogs(), isNot(contains('shorttk')));
+    expect(allLogs(), isNot(contains('other-user-cookie')));
+  });
+
+  test('more places a name=value pair can hide in are redacted', () async {
+    configure(body: '{"error": ["access_token=at-1 is not valid", "rejected password=\\"pw two words\\"", "user[pass]=p-3 sip_pass=p-4"]}', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    // An endpoint with its own "?": Uri.https encodes it to %3F, so the URL has no literal "?" before the name.
+    await expectLater(connector.get('users.json?password=hunter2'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['at-1', 'pw two words', 'two words', 'p-3', 'p-4', 'hunter2']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('is not valid'));
+  });
+
+  test('a token the response rotates is redacted', () async {
     configure(body: '{"result": {"session": "NEW-ROTATED-TOKEN-1234"}}', headers: {'set-cookie': 'c_user=NEW-ROTATED-TOKEN-1234; path=/'});
     await connector.get('users.json');
     expect(connector.config.accessToken, 'NEW-ROTATED-TOKEN-1234');
