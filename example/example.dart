@@ -49,7 +49,7 @@ void main() async {
       var r = await connector.get('whoim.json');
       print(r.result['user']['title']);
 
-      // get last 3 not closed tickets (ordered descend by edited time)
+      // get the last 3 closed tickets (most recently edited first)
       r = await connector.get(
         'tickets.json',
         queryParameters: DaktelaQueryMap.build(
