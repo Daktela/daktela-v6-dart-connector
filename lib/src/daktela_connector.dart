@@ -26,9 +26,14 @@ class DaktelaConnector {
   ///config getter
   DaktelaConnectorConfig get config => _config;
 
+  /// Bumped whenever the app sets a config, but not when a token is rotated, so a response can tell whether it still
+  /// belongs to the current config.
+  int _configGeneration = 0;
+
   /// config setter
   set config(DaktelaConnectorConfig config) {
     _config = config;
+    _configGeneration++;
   }
 
   Map<String, String> prepareHeaders({Map<String, String>? headers}) {
@@ -95,12 +100,13 @@ class DaktelaConnector {
   /// [internalEndpoint] - flag for use `/internal` endpoint prefix instead of standard `/api/v6` (default is false)
   /// [longPollingRequest] - flag for use long polling request timeout (default is false).
   Future<DaktelaResponse> get(String endpoint, {Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false, bool longPollingRequest = false}) async {
+    var generation = _configGeneration;
     Map<String, String> headers = prepareHeaders();
     logRequest('GET', endpoint, null, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var timeout = longPollingRequest ? _config.longPollingTimeout : _config.timeout;
     var response = await _send('GET', endpoint, internalEndpoint, timeout, (client) => client.get(uri, headers: headers));
-    return _parseResponse(response, nestedDecoding, uri);
+    return _parseResponse(response, nestedDecoding, uri, generation);
   }
 
   /// HTTP POST method
@@ -109,12 +115,13 @@ class DaktelaConnector {
   /// [queryParameters] - map of query parameters (we recommend you to use [DaktelaQueryMap] to build request's query)
   /// [nestedDecoding] - flag for response decoding (default is true for standard response decoding)
   Future<DaktelaResponse> post(String endpoint, {Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
+    var generation = _configGeneration;
     Map<String, String> headers = prepareHeaders(headers: _contentTypeJson);
     logRequest('POST', endpoint, payload, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
     var response = await _send('POST', endpoint, internalEndpoint, _config.timeout, (client) => client.post(uri, body: body, headers: headers));
-    return _parseResponse(response, nestedDecoding, uri);
+    return _parseResponse(response, nestedDecoding, uri, generation);
   }
 
   /// HTTP PUT method
@@ -123,12 +130,13 @@ class DaktelaConnector {
   /// [queryParameters] - map of query parameters (we recommend you to use [DaktelaQueryMap] to build request's query)
   /// [nestedDecoding] - flag for response decoding (default is true for standard response decoding)
   Future<DaktelaResponse> put(String endpoint, {Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
+    var generation = _configGeneration;
     Map<String, String> headers = prepareHeaders(headers: _contentTypeJson);
     logRequest('PUT', endpoint, payload, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
     var response = await _send('PUT', endpoint, internalEndpoint, _config.timeout, (client) => client.put(uri, body: body, headers: headers));
-    return _parseResponse(response, nestedDecoding, uri);
+    return _parseResponse(response, nestedDecoding, uri, generation);
   }
 
   /// HTTP DELETE method
@@ -136,15 +144,16 @@ class DaktelaConnector {
   /// [queryParameters] - map of query parameters (we recommend you to use [DaktelaQueryMap] to build request's query)
   /// [nestedDecoding] - flag for response decoding (default is true for standard response decoding)
   Future<DaktelaResponse> delete(String endpoint, {Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
+    var generation = _configGeneration;
     Map<String, String> headers = prepareHeaders();
     logRequest('DELETE', endpoint, null, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var response = await _send('DELETE', endpoint, internalEndpoint, _config.timeout, (client) => client.delete(uri, headers: headers));
     if (response.statusCode == 204) {
-      _updateTokensFromCookies(response);
+      _updateTokensFromCookies(response, generation);
       return DaktelaResponse(response.statusCode, null, null);
     }
-    return _parseResponse(response, nestedDecoding, uri);
+    return _parseResponse(response, nestedDecoding, uri, generation);
   }
 
   /// Sends a request and maps transport failures: a timeout to a [DaktelaException] with the timeout message, and a
@@ -286,14 +295,14 @@ class DaktelaConnector {
         }
       });
 
-  DaktelaResponse parseResponse(http.Response response, bool nestedDecoding) => _parseResponse(response, nestedDecoding, response.request?.url);
+  DaktelaResponse parseResponse(http.Response response, bool nestedDecoding) => _parseResponse(response, nestedDecoding, response.request?.url, _configGeneration);
 
   /// [requestUri] is the URL the connector built for the request, so the login check doesn't depend on whether the
-  /// client attached the request to the response.
-  DaktelaResponse _parseResponse(http.Response response, bool nestedDecoding, Uri? requestUri) {
+  /// client attached the request to the response. [generation] is the config generation the request started under.
+  DaktelaResponse _parseResponse(http.Response response, bool nestedDecoding, Uri? requestUri, int generation) {
     Map<String, dynamic>? decodedBody = _decodeBody(response.body);
     _logResponse(response.statusCode, '${requestUri ?? ''}', _loginPath.hasMatch(requestUri?.path ?? ''), decodedBody ?? response.body);
-    _updateTokensFromCookies(response);
+    _updateTokensFromCookies(response, generation);
 
     // A non-JSON body (e.g. an HTML page from a proxy) still maps to a DaktelaException by status code.
     Map<String, dynamic> body = decodedBody ?? {};
@@ -331,9 +340,11 @@ class DaktelaConnector {
     }
   }
 
-  void _updateTokensFromCookies(http.Response response) {
+  /// Applies tokens the server rotated through Set-Cookie, unless the app has set another config since the request
+  /// started: that config may be for another instance or user, which must not receive this response's token.
+  void _updateTokensFromCookies(http.Response response, int generation) {
     var setCookie = response.headers['set-cookie'];
-    if (setCookie == null) return;
+    if (setCookie == null || generation != _configGeneration) return;
     String? newAccessToken;
     String? newRefreshToken;
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:daktela_connector/daktela_connector.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -111,6 +113,31 @@ void main() {
     test('an Expires date two days in the past does not replace the token', () async {
       var config = await afterResponseWith('c_user=new-access; expires=${_cookieDate(DateTime.now().subtract(const Duration(days: 2)))}');
       expect(config.accessToken, 'current-access');
+    });
+
+    test('a response to a request started under an earlier config does not write its token into the new config', () async {
+      var pending = Completer<http.Response>();
+      connector.config = DaktelaConnectorConfig(url: 'tenant-a.test', accessToken: 'token-a', httpClient: MockClient((_) => pending.future));
+      var longPoll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
+      // The app switches to another instance while the long poll is still running.
+      connector.config = DaktelaConnectorConfig(url: 'tenant-b.test', accessToken: 'token-b', httpClient: MockClient((_) async => http.Response('{}', 200)));
+      pending.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-a-rotated; path=/'}));
+      await longPoll;
+      expect(connector.config.url, 'tenant-b.test');
+      expect(connector.config.accessToken, 'token-b');
+    });
+
+    test('concurrent requests under the same config still apply each rotation', () async {
+      var first = Completer<http.Response>();
+      var second = Completer<http.Response>();
+      var responses = [first, second];
+      connector.config = DaktelaConnectorConfig(url: 'example.test', accessToken: 'token-0', httpClient: MockClient((_) => responses.removeAt(0).future));
+      var requests = [connector.get('users.json'), connector.get('tickets.json')];
+      first.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-1'}));
+      await requests[0];
+      second.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-2'}));
+      await requests[1];
+      expect(connector.config.accessToken, 'token-2');
     });
 
     test('two-digit years: 70 means 1970 and 69 means 2069', () async {
