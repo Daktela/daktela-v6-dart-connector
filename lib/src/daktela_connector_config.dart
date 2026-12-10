@@ -99,16 +99,19 @@ class DaktelaConnectorConfig {
 /// [timeout] - timeout error message
 /// [unauthorized] - unauthorized error message
 /// [notFound] - not found error message (when you are trying to reach not existing model)
+/// [connection] - connection error message (the request didn't get a response, e.g. no network or a TLS failure)
 class DaktelaErrorMessages {
   final String general;
   final String timeout;
   final String unauthorized;
   final String notFound;
+  final String connection;
 
   DaktelaErrorMessages({
     this.general = 'Something went wrong',
     this.timeout = 'Time limit exceeded',
     this.unauthorized = 'Invalid credentials',
     this.notFound = 'Page not found',
+    this.connection = 'Connection failed',
   });
 }

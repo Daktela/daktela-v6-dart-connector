@@ -70,15 +70,21 @@ class DaktelaConnector {
     return headers;
   }
 
+  /// Returns a copy of [query] with the access token added in query parameter auth. The caller's map is never modified.
   Map<String, dynamic>? _enrichQueryParams(Map<String, dynamic>? query) {
     if (_config.effectiveAuthType == DaktelaAuthType.queryParam) {
-      query ??= {};
-      query['accessToken'] = _config.accessToken;
+      return {...?query, 'accessToken': _config.accessToken};
     }
     return query;
   }
 
   Map<String, String> get _contentTypeJson => {'Content-Type': 'application/json'};
+
+  /// Used when [DaktelaConnectorConfig.httpClient] is not set. Created once and reused, so connections are pooled
+  /// instead of leaking one client per request.
+  http.Client? _defaultClient;
+
+  http.Client get _client => _config.httpClient ?? (_defaultClient ??= http.Client());
 
   /// HTTP GET method
   /// [endpoint] - name of endpoint
@@ -89,17 +95,10 @@ class DaktelaConnector {
   Future<DaktelaResponse> get(String endpoint, {Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false, bool longPollingRequest = false}) async {
     Map<String, String> headers = prepareHeaders();
     logRequest('GET', endpoint, null, queryParameters, headers);
-    var reportTimeout = _startTimeoutReport('GET', endpoint, internalEndpoint);
-    try {
-      var client = _config.httpClient ?? http.Client();
-      http.Response response =
-          await client.get(_buildUri(endpoint, queryParameters, internal: internalEndpoint), headers: headers).timeout(longPollingRequest ? _config.longPollingTimeout : _config.timeout);
-      return parseResponse(response, nestedDecoding);
-    } on TimeoutException catch (e, st) {
-      reportTimeout?.call();
-      _config.logger?.log('Timeout', error: e, stackTrace: st);
-      throw DaktelaException(0, _errors.timeout);
-    }
+    var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
+    var timeout = longPollingRequest ? _config.longPollingTimeout : _config.timeout;
+    var response = await _send('GET', endpoint, internalEndpoint, timeout, (client) => client.get(uri, headers: headers));
+    return parseResponse(response, nestedDecoding);
   }
 
   /// HTTP POST method
@@ -110,16 +109,10 @@ class DaktelaConnector {
   Future<DaktelaResponse> post(String endpoint, {Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
     Map<String, String> headers = prepareHeaders(headers: _contentTypeJson);
     logRequest('POST', endpoint, payload, queryParameters, headers);
-    var reportTimeout = _startTimeoutReport('POST', endpoint, internalEndpoint);
-    try {
-      var client = _config.httpClient ?? http.Client();
-      http.Response response = await client.post(_buildUri(endpoint, queryParameters, internal: internalEndpoint), body: jsonEncode(payload), headers: headers).timeout(_config.timeout);
-      return parseResponse(response, nestedDecoding);
-    } on TimeoutException catch (e, st) {
-      reportTimeout?.call();
-      _config.logger?.log('Timeout', error: e, stackTrace: st);
-      throw DaktelaException(0, _errors.timeout);
-    }
+    var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
+    var body = jsonEncode(payload);
+    var response = await _send('POST', endpoint, internalEndpoint, _config.timeout, (client) => client.post(uri, body: body, headers: headers));
+    return parseResponse(response, nestedDecoding);
   }
 
   /// HTTP PUT method
@@ -130,16 +123,10 @@ class DaktelaConnector {
   Future<DaktelaResponse> put(String endpoint, {Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
     Map<String, String> headers = prepareHeaders(headers: _contentTypeJson);
     logRequest('PUT', endpoint, payload, queryParameters, headers);
-    var reportTimeout = _startTimeoutReport('PUT', endpoint, internalEndpoint);
-    try {
-      var client = _config.httpClient ?? http.Client();
-      http.Response response = await client.put(_buildUri(endpoint, queryParameters, internal: internalEndpoint), body: jsonEncode(payload), headers: headers).timeout(_config.timeout);
-      return parseResponse(response, nestedDecoding);
-    } on TimeoutException catch (e, st) {
-      reportTimeout?.call();
-      _config.logger?.log('Timeout', error: e, stackTrace: st);
-      throw DaktelaException(0, _errors.timeout);
-    }
+    var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
+    var body = jsonEncode(payload);
+    var response = await _send('PUT', endpoint, internalEndpoint, _config.timeout, (client) => client.put(uri, body: body, headers: headers));
+    return parseResponse(response, nestedDecoding);
   }
 
   /// HTTP DELETE method
@@ -149,21 +136,47 @@ class DaktelaConnector {
   Future<DaktelaResponse> delete(String endpoint, {Map<String, dynamic>? queryParameters, bool nestedDecoding = true, bool internalEndpoint = false}) async {
     Map<String, String> headers = prepareHeaders();
     logRequest('DELETE', endpoint, null, queryParameters, headers);
-    var reportTimeout = _startTimeoutReport('DELETE', endpoint, internalEndpoint);
+    var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
+    var response = await _send('DELETE', endpoint, internalEndpoint, _config.timeout, (client) => client.delete(uri, headers: headers));
+    if (response.statusCode == 204) {
+      _updateTokensFromCookies(response);
+      return DaktelaResponse(response.statusCode, null, null);
+    }
+    return parseResponse(response, nestedDecoding);
+  }
+
+  /// Sends a request and maps transport failures: a timeout to a [DaktelaException] with the timeout message, and any
+  /// other exception (no network, connection reset, TLS failure, ...) to a [DaktelaConnectionException]. HTTP error
+  /// responses are not failures here; [parseResponse] maps them afterwards.
+  Future<http.Response> _send(String method, String endpoint, bool internalEndpoint, Duration timeout, Future<http.Response> Function(http.Client client) send) async {
+    var reportTimeout = _startTimeoutReport(method, endpoint, internalEndpoint);
     try {
-      var client = _config.httpClient ?? http.Client();
-      http.Response response = await client.delete(_buildUri(endpoint, queryParameters, internal: internalEndpoint), headers: headers).timeout(_config.timeout);
-      if (response.statusCode == 204) {
-        _updateTokensFromCookies(response);
-        return DaktelaResponse(response.statusCode, null, null);
-      }
-      return parseResponse(response, nestedDecoding);
+      return await send(_client).timeout(timeout);
     } on TimeoutException catch (e, st) {
       reportTimeout?.call();
       _config.logger?.log('Timeout', error: e, stackTrace: st);
       throw DaktelaException(0, _errors.timeout);
+    } on Exception catch (e, st) {
+      _config.logger?.log('Connection failed', error: _redactError(e), stackTrace: st);
+      throw DaktelaConnectionException(_errors.connection);
     }
   }
+
+  /// A [http.ClientException] carries the request URL, which holds the access token in query parameter auth.
+  Object _redactError(Exception e) {
+    var uri = e is http.ClientException ? e.uri : null;
+    return uri == null ? e : http.ClientException((e as http.ClientException).message, _redactUri(uri));
+  }
+
+  static Uri _redactUri(Uri uri) {
+    if (!uri.queryParameters.containsKey('accessToken')) return uri;
+    return uri.replace(queryParameters: {
+      ...uri.queryParametersAll,
+      'accessToken': [_redacted]
+    });
+  }
+
+  static const _redacted = '***';
 
   void Function()? _startTimeoutReport(String method, String endpoint, bool internalEndpoint) {
     var onRequestTimeout = _config.logger?.onRequestTimeout;
@@ -380,6 +393,12 @@ class DaktelaUnauthorizedException extends DaktelaException {
 /// Thrown in case of invalid credentials
 class DaktelaNotFoundException extends DaktelaException {
   DaktelaNotFoundException(String message) : super(404, message);
+}
+
+/// Thrown when a request gets no response, e.g. no network, a refused or reset connection, or a TLS failure.
+/// [statusCode] is 0, as for timeouts.
+class DaktelaConnectionException extends DaktelaException {
+  DaktelaConnectionException(String message) : super(0, message);
 }
 
 /// Standard response from server
