@@ -268,7 +268,10 @@ void main() {
     var stopwatch = Stopwatch()..start();
     await connector.get('users.json');
     await connector.post('notes.json', payload: {'text': '$hostile ?password=hunter3'});
+    // Pairs that can start inside a name (the code review's case: 64 KB took 5.6 s at the default level).
+    await connector.post('notes.json', payload: {'text': '${'a%3Db%26' * 30000} password=hunter4'});
     expect(stopwatch.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(allLogs(), isNot(contains('hunter4')));
     expect(allLogs(), isNot(contains('hunter2')));
     expect(allLogs(), isNot(contains('hunter3')));
   }, timeout: const Timeout(Duration(seconds: 60)));
@@ -280,6 +283,51 @@ void main() {
       expect(allLogs(), isNot(contains(secret)), reason: secret);
     }
     expect(allLogs(), contains('Server=db1;User Id=sa;Password=***'));
+  });
+
+  test('a pair is found wherever it starts: in JSON, HTML, brackets, other values and after an encoded ? or &', () async {
+    configure();
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await connector.post(
+      'notes.json',
+      payload: {
+        'note': 'password=json-pw',
+        'list': ['secret=list-sec'],
+        'html': '<td>password=html-pw</td> (token=paren-tk)',
+        'query': 'q=1%26password=amp-pw',
+        'csv': 'a=1,password=eq-pw',
+      },
+    );
+    await connector.get('users.json?c_user=cookieval1');
+    for (var secret in ['json-pw', 'list-sec', 'html-pw', 'paren-tk', 'amp-pw', 'eq-pw', 'cookieval1']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('</td>'));
+  });
+
+  test('quoted values are redacted whole, in single quotes and in c_user cookies too', () async {
+    // Valid JSON: \\" in this Dart string is \" in the JSON, so the logged values contain real quotes.
+    configure(body: r'''{"error": ["rejected password='pw single quoted'", "Cookie:c_user=\"quoted ck\" rejected", "password=\"x\"token=tk-after"]}''', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(logs.join('\n'), contains('Cookie:c_user='), reason: 'the body was decoded and logged as JSON');
+    expect(allLogs(), isNot(contains('single quoted')));
+    expect(allLogs(), isNot(contains('quoted ck')));
+    // A pair right after a quoted value is still found.
+    expect(allLogs(), isNot(contains('tk-after')));
+    expect(allLogs(), contains('rejected'));
+  });
+
+  test('a rotation is applied even when logging the response fails', () async {
+    configure(headers: {'set-cookie': 'c_user=rotated-token-456; path=/'});
+    connector.config = connector.config.copyWith(
+      logger: DaktelaLogger(
+        callback: (message, {error, stackTrace}) {
+          if (message.startsWith('->')) throw StateError('logger failed');
+        },
+      ),
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<StateError>()));
+    expect(connector.config.accessToken, 'rotated-token-456');
   });
 
   test('a name is recognized even when one of its escapes is not UTF-8', () async {

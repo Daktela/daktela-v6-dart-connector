@@ -176,18 +176,50 @@ void main() {
             url: 'example.test',
             accessToken: 'token-a',
             httpClient: MockClient(
-              (request) => request.url.path.endsWith('login.json') ? Future.value(http.Response('{"result": "token-b"}', 200, headers: {'set-cookie': 'c_user=token-b; path=/'})) : longPoll.future,
+              (request) => request.url.path.endsWith('login.json')
+                  ? Future.value(http.Response('{"result": "token-b"}', 200, headers: {'set-cookie': 'c_user=token-b; path=/, c_refresh_token=refresh-b; path=/'}))
+                  : longPoll.future,
             ),
           );
           var userAPoll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
           // User B logs in on the same instance; the server already sets B's token on the login response.
           var login = await connector.post('login.json', payload: {'username': 'b', 'password': 'pw', 'only_token': 1});
+          // The login response's own cookies are applied before its new session starts.
+          expect([connector.config.accessToken, connector.config.refreshToken], ['token-b', 'refresh-b']);
           connector.config = setNewToken(connector.config);
           expect(login.result, 'token-b');
           longPoll.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-a-rotated'}));
           await userAPoll;
           expect(connector.config.accessToken, 'token-b');
         }
+      });
+
+      test('reading the current login (GET login.json) does not end the session', () async {
+        var longPoll = Completer<http.Response>();
+        connector.config = DaktelaConnectorConfig(
+          url: 'example.test',
+          accessToken: 'token-a',
+          httpClient: MockClient((request) => request.url.path.endsWith('login.json') ? Future.value(http.Response('{"result": {"user": "a"}}', 200)) : longPoll.future),
+        );
+        var poll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
+        await connector.get('login.json');
+        longPoll.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-a-rotated'}));
+        await poll;
+        expect(connector.config.accessToken, 'token-a-rotated');
+      });
+
+      test('a login that belongs to an earlier config does not end the session of the current one', () async {
+        var loginResponse = Completer<http.Response>();
+        connector.config = DaktelaConnectorConfig(url: 'tenant-a.test', accessToken: 'token-a', httpClient: MockClient((_) => loginResponse.future));
+        var staleLogin = connector.post('login.json', payload: {'username': 'a', 'password': 'pw'});
+        var longPoll = Completer<http.Response>();
+        connector.config = DaktelaConnectorConfig(url: 'tenant-b.test', accessToken: 'token-b', httpClient: MockClient((_) => longPoll.future));
+        var poll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
+        loginResponse.complete(http.Response('{"result": "token-a2"}', 200, headers: {'set-cookie': 'c_user=token-a2'}));
+        await staleLogin;
+        longPoll.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-b-rotated'}));
+        await poll;
+        expect([connector.config.url, connector.config.accessToken], ['tenant-b.test', 'token-b-rotated']);
       });
 
       test('a failed login does not end the current session', () async {

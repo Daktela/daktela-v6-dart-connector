@@ -127,6 +127,11 @@ void main() {
       expect(logs.join('\n'), isNot(contains('PW-in-query')));
     });
 
+    test('a pair at the very start of an error message is redacted', () async {
+      failWith((request) => http.ClientException('password=pw-at-start was rejected', request.url));
+      await expectLater(connector.get('users.json'), throwsA(isTransportFailure.having((e) => '${e.cause}', 'cause', allOf(contains('was rejected'), isNot(contains('pw-at-start'))))));
+    });
+
     test('a ClientException subclass that shows the token only in toString() is redacted too', () async {
       failWith((request) => _VerboseClientException('Connection refused', request.url, 'session=$_token'));
       await expectLater(connector.get('users.json'), throwsA(isTransportFailure.having((e) => '${e.cause}', 'cause', allOf(contains('Connection refused'), isNot(contains(_token))))));
