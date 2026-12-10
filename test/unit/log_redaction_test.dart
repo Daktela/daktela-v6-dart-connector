@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:daktela_connector/daktela_connector.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -99,4 +101,57 @@ void main() {
     expect(allLogs(), isNot(contains('password_1')));
     expect(allLogs(), isNot(contains(_token)));
   });
+
+  test('any key with password, token or secret in its name is redacted, in any letter case', () async {
+    configure(body: '{"result": {"access_token": "snake-access", "refresh_token": "snake-refresh", "sip_password": "sip-pass", "apiSecret": "api-secret"}}');
+    await connector.put('users/u1.json', payload: {'oldPassword': 'old-pass', 'new_password': 'new-pass', 'TOKEN': 'upper-token'});
+    for (var secret in ['snake-access', 'snake-refresh', 'sip-pass', 'api-secret', 'old-pass', 'new-pass', 'upper-token']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+  });
+
+  test('payload objects with toJson() are redacted too', () async {
+    configure();
+    await connector.post('users.json', payload: {'user': _User('agent', 'dto-password')});
+    expect(allLogs(), isNot(contains('dto-password')));
+    expect(allLogs(), contains('agent'));
+  });
+
+  test('a token echoed in text, such as an HTML error page or an error message, is redacted', () async {
+    configure(authType: DaktelaAuthType.queryParam, body: '<html>Bad gateway for /api/v6/users.json?accessToken=$_token</html>', status: 502);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    configure(body: '{"error": ["Token $_token is not valid here"]}', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), isNot(contains(_token)));
+  });
+
+  test('the login result is redacted even when the client does not attach the request to the response', () async {
+    logs = [];
+    connector.config = DaktelaConnectorConfig(
+      url: 'example.test',
+      httpClient: _ResponseWithoutRequestClient('{"result": "issued-token"}'),
+      logger: DaktelaLogger(level: DaktelaLogLevel.verbose, callback: (message, {error, stackTrace}) => logs.add(message)),
+    );
+    await connector.post('login.json', payload: {'username': 'user_1', 'password': 'password_1'});
+    expect(allLogs(), isNot(contains('issued-token')));
+  });
+}
+
+class _User {
+  final String name;
+  final String password;
+
+  _User(this.name, this.password);
+
+  Map<String, dynamic> toJson() => {'name': name, 'password': password};
+}
+
+/// A client that, unlike MockClient, returns responses without the request attached.
+class _ResponseWithoutRequestClient extends http.BaseClient {
+  final String body;
+
+  _ResponseWithoutRequestClient(this.body);
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async => http.StreamedResponse(Stream.value(utf8.encode(body)), 200);
 }

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:daktela_connector/src/daktela_auth_type.dart';
 import 'package:daktela_connector/src/daktela_connector_config.dart';
 import 'package:daktela_connector/src/daktela_logger.dart';
+import 'package:daktela_connector/src/io_errors.dart' if (dart.library.io) 'package:daktela_connector/src/io_errors_io.dart';
 import 'package:http/http.dart' as http;
 
 class DaktelaConnector {
@@ -80,11 +81,12 @@ class DaktelaConnector {
 
   Map<String, String> get _contentTypeJson => {'Content-Type': 'application/json'};
 
-  /// Used when [DaktelaConnectorConfig.httpClient] is not set. Created once and reused, so connections are pooled
-  /// instead of leaking one client per request.
-  http.Client? _defaultClient;
+  /// Default clients for when [DaktelaConnectorConfig.httpClient] is not set: one per zone, created on first use and
+  /// reused, so connections are pooled instead of leaking one client per request, and a client provided through
+  /// `http.runWithClient` is used in its zone.
+  final _defaultClients = Expando<http.Client>();
 
-  http.Client get _client => _config.httpClient ?? (_defaultClient ??= http.Client());
+  http.Client get _client => _config.httpClient ?? (_defaultClients[Zone.current] ??= http.Client());
 
   /// HTTP GET method
   /// [endpoint] - name of endpoint
@@ -98,7 +100,7 @@ class DaktelaConnector {
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var timeout = longPollingRequest ? _config.longPollingTimeout : _config.timeout;
     var response = await _send('GET', endpoint, internalEndpoint, timeout, (client) => client.get(uri, headers: headers));
-    return parseResponse(response, nestedDecoding);
+    return _parseResponse(response, nestedDecoding, uri);
   }
 
   /// HTTP POST method
@@ -112,7 +114,7 @@ class DaktelaConnector {
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
     var response = await _send('POST', endpoint, internalEndpoint, _config.timeout, (client) => client.post(uri, body: body, headers: headers));
-    return parseResponse(response, nestedDecoding);
+    return _parseResponse(response, nestedDecoding, uri);
   }
 
   /// HTTP PUT method
@@ -126,7 +128,7 @@ class DaktelaConnector {
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
     var response = await _send('PUT', endpoint, internalEndpoint, _config.timeout, (client) => client.put(uri, body: body, headers: headers));
-    return parseResponse(response, nestedDecoding);
+    return _parseResponse(response, nestedDecoding, uri);
   }
 
   /// HTTP DELETE method
@@ -142,33 +144,44 @@ class DaktelaConnector {
       _updateTokensFromCookies(response);
       return DaktelaResponse(response.statusCode, null, null);
     }
-    return parseResponse(response, nestedDecoding);
+    return _parseResponse(response, nestedDecoding, uri);
   }
 
-  /// Sends a request and maps transport failures: a timeout to a [DaktelaException] with the timeout message, and any
-  /// other exception (no network, connection reset, TLS failure, ...) to a [DaktelaConnectionException]. HTTP error
-  /// responses are not failures here; [parseResponse] maps them afterwards.
+  /// Sends a request and maps transport failures: a timeout to a [DaktelaException] with the timeout message, and a
+  /// network failure ([http.ClientException], or a dart:io exception such as a SocketException or a TLS
+  /// HandshakeException) to a [DaktelaConnectionException]. Anything else, e.g. a FormatException for an invalid
+  /// header value or an exception of the app's own custom client, propagates unchanged. HTTP error responses are not
+  /// failures here; [parseResponse] maps them afterwards.
   Future<http.Response> _send(String method, String endpoint, bool internalEndpoint, Duration timeout, Future<http.Response> Function(http.Client client) send) async {
     var reportTimeout = _startTimeoutReport(method, endpoint, internalEndpoint);
     try {
       return await send(_client).timeout(timeout);
     } on TimeoutException catch (e, st) {
       reportTimeout?.call();
-      _config.logger?.log('Timeout', error: e, stackTrace: st);
+      _log('Timeout', error: e, stackTrace: st);
       throw DaktelaException(0, _errors.timeout);
     } on Exception catch (e, st) {
-      _config.logger?.log('Connection failed', error: _redactError(e), stackTrace: st);
-      throw DaktelaConnectionException(_errors.connection);
+      if (e is! http.ClientException && !isIOException(e)) rethrow;
+      var cause = _redactError(e);
+      _log('Connection failed', error: cause, stackTrace: st);
+      throw DaktelaConnectionException(_errors.connection, cause: cause);
     }
   }
 
-  /// A [http.ClientException] carries the request URL, which holds the access token in query parameter auth.
-  Object _redactError(Exception e) {
-    var uri = e is http.ClientException ? e.uri : null;
-    return uri == null ? e : http.ClientException((e as http.ClientException).message, _redactUri(uri));
+  /// Returns [error] without credentials. A [http.ClientException] keeps its type, with the token removed from its
+  /// message and URL; any other error whose text contains a token is replaced by its cleaned text. Errors without
+  /// credentials are returned unchanged, so details such as an OS error code are kept.
+  Object _redactError(Object error) {
+    if (error is http.ClientException) {
+      var message = _redactText(error.message);
+      var uri = error.uri;
+      var redactedUri = uri == null ? null : Uri.parse(_redactText('$uri'));
+      return message == error.message && redactedUri == uri ? error : http.ClientException(message, redactedUri);
+    }
+    var text = '$error';
+    var redacted = _redactText(text);
+    return redacted == text ? error : _RedactedError(redacted);
   }
-
-  static Uri _redactUri(Uri uri) => Uri.parse(_redactUrl(uri.toString()));
 
   static const _redacted = '***';
 
@@ -186,41 +199,75 @@ class DaktelaConnector {
 
   Uri _buildUri(String endpoint, Map<String, dynamic>? query, {bool internal = false}) => Uri.https(_config.url, '${internal ? _internalPrefix : _apiPrefix}$endpoint', _enrichQueryParams(query));
 
-  /// Logs the request. Access tokens, refresh tokens and passwords are replaced with `***`.
+  /// Logs the request. Credentials are replaced with `***` (see [_log]).
   void logRequest(String method, String endpoint, Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, Map<String, String>? headers) {
+    if (!_logs(DaktelaLogLevel.minimal)) return;
     String output = '$method $endpoint';
     if (queryParameters != null) {
       output += ', QueryParams: ${_redactValue(queryParameters)}';
     }
     if (payload != null) {
-      output += ', JSON payload: ${jsonEncode(_redactValue(payload))}';
+      // Encode first, so values of objects with toJson() are redacted too.
+      output += ', JSON payload: ${jsonEncode(_redactValue(jsonDecode(jsonEncode(payload))))}';
     }
-    _config.logger?.log(output, logLevel: DaktelaLogLevel.minimal);
-    if (headers != null) {
-      _config.logger?.log(' Headers: ${_redactHeaders(headers)}', logLevel: DaktelaLogLevel.verbose);
+    _log(output);
+    if (headers != null && _logs(DaktelaLogLevel.verbose)) {
+      _log(' Headers: ${_redactHeaders(headers)}', level: DaktelaLogLevel.verbose);
     }
   }
 
-  /// Logs the response. Access tokens, refresh tokens and passwords are replaced with `***`, and so is the token a
-  /// `login` request returns in `result`.
-  void logResponse(int statusCode, String url, dynamic body) {
-    _config.logger?.log('->  $statusCode ${_redactUrl(url)}', logLevel: DaktelaLogLevel.minimal);
+  /// Logs the response. Credentials are replaced with `***` (see [_log]), and so is the `result` of a login request.
+  void logResponse(int statusCode, String url, dynamic body) => _logResponse(statusCode, url, _loginPath.hasMatch(Uri.tryParse(url)?.path ?? ''), body);
+
+  void _logResponse(int statusCode, String url, bool isLogin, dynamic body) {
+    if (!_logs(DaktelaLogLevel.minimal)) return;
+    _log('->  $statusCode $url');
+    if (!_logs(DaktelaLogLevel.verbose)) return;
     var redactedBody = _redactValue(body);
-    if (redactedBody is Map && redactedBody.containsKey('result') && _loginPath.hasMatch(Uri.tryParse(url)?.path ?? '')) {
+    if (isLogin && redactedBody is Map && redactedBody.containsKey('result')) {
       redactedBody['result'] = _redacted;
     }
-    _config.logger?.log('->  Response: $redactedBody', logLevel: DaktelaLogLevel.verbose);
+    _log('->  Response: $redactedBody', level: DaktelaLogLevel.verbose);
+  }
+
+  bool _logs(DaktelaLogLevel level) {
+    var logger = _config.logger;
+    return logger != null && Enum.compareByIndex(logger.level, level) >= 0;
+  }
+
+  /// The single exit to the logger. Every message gets a final pass that replaces an `accessToken` query parameter
+  /// and the current access and refresh token values with `***`, wherever they appear.
+  void _log(String message, {Object? error, StackTrace? stackTrace, DaktelaLogLevel level = DaktelaLogLevel.minimal}) {
+    if (!_logs(level)) return;
+    _config.logger!.log(_redactText(message), error: error, stackTrace: stackTrace, logLevel: level);
+  }
+
+  String _redactText(String text) {
+    var redacted = text.replaceAllMapped(_tokenInUrl, (match) => '${match[1]}$_redacted');
+    for (var secret in [_config.accessToken, _config.refreshToken]) {
+      // Real tokens are long; a short value (e.g. a placeholder) would blank out unrelated text.
+      if (secret != null && secret.length >= 8) {
+        redacted = redacted.replaceAll(secret, _redacted);
+      }
+    }
+    return redacted;
   }
 
   static final _loginPath = RegExp(r'/login(\.json)?$');
-  static const _sensitiveKeys = {'password', 'accesstoken', 'access_token', 'refreshtoken', 'refresh_token'};
   static final _tokenInUrl = RegExp(r'([?&]accessToken=)[^&#]*');
   static final _tokenInCookie = RegExp(r'\b(c_user|c_refresh_token)=[^;]*');
+
+  /// Keys whose values are never logged: anything with password, token or secret in its name (accessToken,
+  /// refresh_token, sip_password, ...) and the c_user cookie.
+  static bool _isSensitiveKey(Object? key) {
+    var name = '$key'.toLowerCase();
+    return name.contains('password') || name.contains('token') || name.contains('secret') || name == 'c_user';
+  }
 
   /// Returns a copy of [value] with the values of sensitive keys replaced, at any depth of maps and lists.
   static dynamic _redactValue(dynamic value) {
     if (value is Map) {
-      return value.map((key, item) => MapEntry(key, _sensitiveKeys.contains('$key'.toLowerCase()) ? _redacted : _redactValue(item)));
+      return value.map((key, item) => MapEntry(key, _isSensitiveKey(key) ? _redacted : _redactValue(item)));
     }
     if (value is List) {
       return value.map(_redactValue).toList();
@@ -239,11 +286,13 @@ class DaktelaConnector {
         }
       });
 
-  static String _redactUrl(String url) => url.replaceAllMapped(_tokenInUrl, (match) => '${match[1]}$_redacted');
+  DaktelaResponse parseResponse(http.Response response, bool nestedDecoding) => _parseResponse(response, nestedDecoding, response.request?.url);
 
-  DaktelaResponse parseResponse(http.Response response, bool nestedDecoding) {
+  /// [requestUri] is the URL the connector built for the request, so the login check doesn't depend on whether the
+  /// client attached the request to the response.
+  DaktelaResponse _parseResponse(http.Response response, bool nestedDecoding, Uri? requestUri) {
     Map<String, dynamic>? decodedBody = _decodeBody(response.body);
-    logResponse(response.statusCode, response.request?.url.toString() ?? '', decodedBody ?? response.body);
+    _logResponse(response.statusCode, '${requestUri ?? ''}', _loginPath.hasMatch(requestUri?.path ?? ''), decodedBody ?? response.body);
     _updateTokensFromCookies(response);
 
     // A non-JSON body (e.g. an HTML page from a proxy) still maps to a DaktelaException by status code.
@@ -313,7 +362,7 @@ class DaktelaConnector {
     }
   }
 
-  /// The http package joins multiple Set-Cookie headers with ", ". Only split where a new `name=` follows,
+  /// The http package joins multiple Set-Cookie headers with a comma. Only split where a new `name=` follows,
   /// because Expires dates contain commas too ("Thu, 01-Jan-1970 ...").
   static final _setCookieSeparator = RegExp(r',\s*(?=[^;,=\s]+=)');
 
@@ -428,7 +477,20 @@ class DaktelaNotFoundException extends DaktelaException {
 /// Thrown when a request gets no response, e.g. no network, a refused or reset connection, or a TLS failure.
 /// [statusCode] is 0, as for timeouts.
 class DaktelaConnectionException extends DaktelaException {
-  DaktelaConnectionException(String message) : super(0, message);
+  /// The underlying error, e.g. a ClientException, SocketException or HandshakeException, with credentials removed.
+  final Object? cause;
+
+  DaktelaConnectionException(String message, {this.cause}) : super(0, message);
+}
+
+/// Stands in for an error whose text contained a credential; only the cleaned text is kept.
+class _RedactedError implements Exception {
+  final String _text;
+
+  _RedactedError(this._text);
+
+  @override
+  String toString() => _text;
 }
 
 /// Standard response from server

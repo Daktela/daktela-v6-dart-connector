@@ -45,7 +45,9 @@ void main() {
     test('a timeout is still reported as a timeout, not a connection failure', () async {
       connector.config = DaktelaConnectorConfig(url: 'example.test', timeout: Duration.zero, httpClient: MockClient((_) => Completer<http.Response>().future));
       await expectLater(
-          connector.get('users.json'), throwsA(isA<DaktelaException>().having((e) => e, 'type', isNot(isA<DaktelaConnectionException>())).having((e) => e.message, 'message', 'Time limit exceeded')));
+        connector.get('users.json'),
+        throwsA(isA<DaktelaException>().having((e) => e, 'type', isNot(isA<DaktelaConnectionException>())).having((e) => e.message, 'message', 'Time limit exceeded')),
+      );
     });
 
     test('socket and TLS failures from a custom client are wrapped too', () async {
@@ -73,6 +75,63 @@ void main() {
     test('programming errors are not wrapped', () async {
       failWith((_) => StateError('bug in a custom client'));
       await expectLater(connector.get('users.json'), throwsA(isA<StateError>()));
+    });
+
+    test('an invalid header value (FormatException) propagates unchanged and is not logged', () async {
+      // dart:io's IOClient throws this for e.g. a token ending in "\n"; its message holds the whole header value.
+      failWith((_) => const FormatException('Invalid HTTP header field value: "secret-access-token\n"'));
+      await expectLater(connector.get('users.json'), throwsA(isA<FormatException>()));
+      expect(logs.where((line) => line.contains('Connection failed')), isEmpty);
+      expect(logs.join('\n'), isNot(contains(_token)));
+    });
+
+    test("an exception of the app's own custom client propagates unchanged", () async {
+      failWith((_) => _CertificatePinningException());
+      await expectLater(connector.get('users.json'), throwsA(isA<_CertificatePinningException>()));
+    });
+
+    test('the original error is kept as the cause', () async {
+      failWith((_) => const HandshakeException('CERTIFICATE_VERIFY_FAILED'));
+      await expectLater(connector.get('users.json'), throwsA(isTransportFailure.having((e) => e.cause, 'cause', isA<HandshakeException>())));
+    });
+
+    test('a cause without credentials is the original object, so details like OS errors are kept', () async {
+      var original = http.ClientException('Connection refused (OS Error: errno = 111)', Uri.parse('https://example.test/api/v6/users.json'));
+      failWith((_) => original);
+      await expectLater(connector.get('users.json'), throwsA(isTransportFailure.having((e) => e.cause, 'cause', same(original))));
+    });
+
+    test('a token in the cause is removed: ClientException message and URL, and other dart:io errors', () async {
+      failWith((request) => http.ClientException('Failed to fetch ${request.url}', request.url), authType: DaktelaAuthType.queryParam);
+      await expectLater(
+        connector.get('users.json'),
+        throwsA(
+          isTransportFailure.having(
+            (e) => e.cause,
+            'cause',
+            isA<http.ClientException>().having((c) => '${c.uri}', 'uri', contains('accessToken=***')).having((c) => c.message, 'message', isNot(contains(_token))),
+          ),
+        ),
+      );
+      failWith((request) => HttpException('Connection closed', uri: request.url), authType: DaktelaAuthType.queryParam);
+      await expectLater(connector.get('users.json'), throwsA(isTransportFailure.having((e) => '${e.cause}', 'cause', allOf(contains('Connection closed'), isNot(contains(_token))))));
+      expect(logs.join('\n'), isNot(contains(_token)));
+    });
+
+    test('nothing is logged when the log level is off', () async {
+      failWith((request) => http.ClientException('Connection refused', request.url));
+      connector.config = connector.config.copyWith(
+        logger: DaktelaLogger(level: DaktelaLogLevel.off, callback: (message, {error, stackTrace}) => logs.add(message)),
+      );
+      await expectLater(connector.get('users.json'), throwsA(isTransportFailure));
+      connector.config = DaktelaConnectorConfig(
+        url: 'example.test',
+        timeout: Duration.zero,
+        httpClient: MockClient((_) => Completer<http.Response>().future),
+        logger: DaktelaLogger(level: DaktelaLogLevel.off, callback: (message, {error, stackTrace}) => logs.add(message)),
+      );
+      await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+      expect(logs, isEmpty);
     });
 
     test('HTTP error responses keep their own exception types', () async {
@@ -125,3 +184,5 @@ void main() {
     });
   });
 }
+
+class _CertificatePinningException implements Exception {}

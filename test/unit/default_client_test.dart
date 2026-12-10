@@ -20,4 +20,20 @@ void main() {
     });
     expect(created, 1);
   });
+
+  test('a client provided through http.runWithClient is used in its zone, even after requests in another zone', () async {
+    var connector = DaktelaConnector.instance..config = DaktelaConnectorConfig(url: 'example.test');
+    Future<int> requestsIn(Future<void> Function() body) async {
+      var hits = 0;
+      await http.runWithClient(body, () => MockClient((_) async => http.Response('{"result": null}', 200, headers: {'x-hit': '${++hits}'})));
+      return hits;
+    }
+
+    var first = await requestsIn(() => connector.get('users.json'));
+    var second = await requestsIn(() async {
+      await connector.get('users.json');
+      await connector.get('users.json');
+    });
+    expect([first, second], [1, 2]);
+  });
 }
