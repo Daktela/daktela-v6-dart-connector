@@ -158,6 +158,20 @@ void main() {
       await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>().having((e) => e.statusCode, 'statusCode', 500).having((e) => e.message, 'message', 'Something went wrong')));
     });
 
+    test('a deeply nested error is DaktelaException, not a StackOverflowError, and keeps the levels it can read', () async {
+      const depth = 200000;
+      var nestedMap = '${'{"a":' * depth}"too deep"${'}' * depth}';
+      // Maps and lists in turn: the error parser reads lists in maps and maps in lists.
+      var nestedMapsAndLists = '${'{"a":[' * depth}"too deep"${']}' * depth}';
+      for (var body in ['{"error": {"name": "Record is locked", "deep": $nestedMap}}', '{"error": ["Record is locked", $nestedMapsAndLists]}']) {
+        respondWith(http.Response(body, 400));
+        await expectLater(
+          connector.get('users.json'),
+          throwsA(isA<DaktelaException>().having((e) => e.statusCode, 'statusCode', 400).having((e) => e.message, 'message', allOf(contains('Record is locked'), isNot(contains('too deep'))))),
+        );
+      }
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
     test('a 201 JSON body is still a success', () async {
       respondWith(http.Response('{"result": {"name": "t1"}}', 201));
       var response = await connector.post('tickets.json', payload: {'title': 'New'});
