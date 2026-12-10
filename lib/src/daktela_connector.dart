@@ -168,13 +168,7 @@ class DaktelaConnector {
     return uri == null ? e : http.ClientException((e as http.ClientException).message, _redactUri(uri));
   }
 
-  static Uri _redactUri(Uri uri) {
-    if (!uri.queryParameters.containsKey('accessToken')) return uri;
-    return uri.replace(queryParameters: {
-      ...uri.queryParametersAll,
-      'accessToken': [_redacted]
-    });
-  }
+  static Uri _redactUri(Uri uri) => Uri.parse(_redactUrl(uri.toString()));
 
   static const _redacted = '***';
 
@@ -192,24 +186,60 @@ class DaktelaConnector {
 
   Uri _buildUri(String endpoint, Map<String, dynamic>? query, {bool internal = false}) => Uri.https(_config.url, '${internal ? _internalPrefix : _apiPrefix}$endpoint', _enrichQueryParams(query));
 
+  /// Logs the request. Access tokens, refresh tokens and passwords are replaced with `***`.
   void logRequest(String method, String endpoint, Map<String, dynamic>? payload, Map<String, dynamic>? queryParameters, Map<String, String>? headers) {
     String output = '$method $endpoint';
     if (queryParameters != null) {
-      output += ', QueryParams: $queryParameters';
+      output += ', QueryParams: ${_redactValue(queryParameters)}';
     }
     if (payload != null) {
-      output += ', JSON payload: ${jsonEncode(payload)}';
+      output += ', JSON payload: ${jsonEncode(_redactValue(payload))}';
     }
     _config.logger?.log(output, logLevel: DaktelaLogLevel.minimal);
     if (headers != null) {
-      _config.logger?.log(' Headers: $headers', logLevel: DaktelaLogLevel.verbose);
+      _config.logger?.log(' Headers: ${_redactHeaders(headers)}', logLevel: DaktelaLogLevel.verbose);
     }
   }
 
+  /// Logs the response. Access tokens, refresh tokens and passwords are replaced with `***`, and so is the token a
+  /// `login` request returns in `result`.
   void logResponse(int statusCode, String url, dynamic body) {
-    _config.logger?.log('->  $statusCode $url', logLevel: DaktelaLogLevel.minimal);
-    _config.logger?.log('->  Response: $body', logLevel: DaktelaLogLevel.verbose);
+    _config.logger?.log('->  $statusCode ${_redactUrl(url)}', logLevel: DaktelaLogLevel.minimal);
+    var redactedBody = _redactValue(body);
+    if (redactedBody is Map && redactedBody.containsKey('result') && _loginPath.hasMatch(Uri.tryParse(url)?.path ?? '')) {
+      redactedBody['result'] = _redacted;
+    }
+    _config.logger?.log('->  Response: $redactedBody', logLevel: DaktelaLogLevel.verbose);
   }
+
+  static final _loginPath = RegExp(r'/login(\.json)?$');
+  static const _sensitiveKeys = {'password', 'accesstoken', 'access_token', 'refreshtoken', 'refresh_token'};
+  static final _tokenInUrl = RegExp(r'([?&]accessToken=)[^&#]*');
+  static final _tokenInCookie = RegExp(r'\b(c_user|c_refresh_token)=[^;]*');
+
+  /// Returns a copy of [value] with the values of sensitive keys replaced, at any depth of maps and lists.
+  static dynamic _redactValue(dynamic value) {
+    if (value is Map) {
+      return value.map((key, item) => MapEntry(key, _sensitiveKeys.contains('$key'.toLowerCase()) ? _redacted : _redactValue(item)));
+    }
+    if (value is List) {
+      return value.map(_redactValue).toList();
+    }
+    return value;
+  }
+
+  static Map<String, String> _redactHeaders(Map<String, String> headers) => headers.map((name, value) {
+        switch (name.toLowerCase()) {
+          case 'x-auth-token':
+            return MapEntry(name, _redacted);
+          case 'cookie':
+            return MapEntry(name, value.replaceAllMapped(_tokenInCookie, (match) => '${match[1]}=$_redacted'));
+          default:
+            return MapEntry(name, value);
+        }
+      });
+
+  static String _redactUrl(String url) => url.replaceAllMapped(_tokenInUrl, (match) => '${match[1]}$_redacted');
 
   DaktelaResponse parseResponse(http.Response response, bool nestedDecoding) {
     Map<String, dynamic>? decodedBody = _decodeBody(response.body);
