@@ -222,6 +222,18 @@ void main() {
         expect([connector.config.url, connector.config.accessToken], ['tenant-b.test', 'token-b-rotated']);
       });
 
+      test('a login response passed to the public parseResponse starts a new session too, in any method case', () async {
+        var longPoll = Completer<http.Response>();
+        connector.config = DaktelaConnectorConfig(url: 'example.test', accessToken: 'token-a', httpClient: MockClient((_) => longPoll.future));
+        var poll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
+        var login = http.Request('post', Uri.parse('https://example.test/api/v6/login.json'));
+        connector.parseResponse(http.Response('{"result": "token-b"}', 200, headers: {'set-cookie': 'c_user=token-b'}, request: login), true);
+        expect(connector.config.accessToken, 'token-b');
+        longPoll.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-a-rotated'}));
+        await poll;
+        expect(connector.config.accessToken, 'token-b');
+      });
+
       test('a failed login does not end the current session', () async {
         var longPoll = Completer<http.Response>();
         connector.config = DaktelaConnectorConfig(

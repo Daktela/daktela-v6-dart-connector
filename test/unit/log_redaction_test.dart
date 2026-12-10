@@ -296,10 +296,12 @@ void main() {
         'html': '<td>password=html-pw</td> (token=paren-tk)',
         'query': 'q=1%26password=amp-pw',
         'csv': 'a=1,password=eq-pw',
+        // Only the encoded & separates c_user here: the name from the start, x%26c_user, isn't sensitive.
+        'encoded': 'x%26c_user=amp-ck',
       },
     );
     await connector.get('users.json?c_user=cookieval1');
-    for (var secret in ['json-pw', 'list-sec', 'html-pw', 'paren-tk', 'amp-pw', 'eq-pw', 'cookieval1']) {
+    for (var secret in ['json-pw', 'list-sec', 'html-pw', 'paren-tk', 'amp-pw', 'eq-pw', 'amp-ck', 'cookieval1']) {
       expect(allLogs(), isNot(contains(secret)), reason: secret);
     }
     expect(allLogs(), contains('</td>'));
@@ -307,14 +309,34 @@ void main() {
 
   test('quoted values are redacted whole, in single quotes and in c_user cookies too', () async {
     // Valid JSON: \\" in this Dart string is \" in the JSON, so the logged values contain real quotes.
-    configure(body: r'''{"error": ["rejected password='pw single quoted'", "Cookie:c_user=\"quoted ck\" rejected", "password=\"x\"token=tk-after"]}''', status: 400);
+    configure(
+      body: r'''{"error": ["rejected password='pw single quoted'", "Cookie:c_user=\"quoted ck\" rejected", "password=\"x\"token=tk-after", "password=\"unclosed tail"]}''',
+      status: 400,
+    );
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
     expect(logs.join('\n'), contains('Cookie:c_user='), reason: 'the body was decoded and logged as JSON');
     expect(allLogs(), isNot(contains('single quoted')));
     expect(allLogs(), isNot(contains('quoted ck')));
     // A pair right after a quoted value is still found.
     expect(allLogs(), isNot(contains('tk-after')));
+    // A quote that is never closed takes the value to the end of the text.
+    expect(allLogs(), isNot(contains('unclosed tail')));
     expect(allLogs(), contains('rejected'));
+  });
+
+  test('quoted values inside JSON-encoded text (escaped quotes) are redacted whole, at the default level', () async {
+    configure();
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await connector.post('notes.json', payload: {'note': 'password="hunter 2" next=1', 'cookie': 'Cookie:c_user="esc ck" sent', 'open': 'Cookie:c_user="open ck'});
+    for (var secret in ['hunter', 'esc ck', 'open ck']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('next=1'));
+    // A response body is logged decoded, so here the cookie's quote is really never closed.
+    configure(body: r'''{"error": ["Cookie:c_user=\"never closed"]}''', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), contains('Cookie:c_user='));
+    expect(allLogs(), isNot(contains('never closed')));
   });
 
   test('a rotation is applied even when logging the response fails', () async {
@@ -339,7 +361,7 @@ void main() {
 
   test('a very deeply nested JSON body does not make logging fail the request', () async {
     var depth = 10000;
-    configure(body: '{"result": {"deep": ${'[' * depth}"$_token"${']' * depth}}, "password": "pw-7"}');
+    configure(body: '{"result": {"deep": ${'[' * depth}"$_token"${']' * depth}, "maps": ${'{"a": ' * depth}1${'}' * depth}}, "password": "pw-7"}');
     var response = await connector.get('users.json');
     expect(response.result, isA<Map>());
     expect(allLogs(), contains('...'));

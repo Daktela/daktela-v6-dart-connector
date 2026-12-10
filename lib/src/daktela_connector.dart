@@ -29,7 +29,8 @@ class DaktelaConnector {
   /// Bumped when the app sets a config for another instance or with other credentials (url, access token or refresh
   /// token differ), but not by a token rotation or a change of e.g. the language, so a response can tell whether it
   /// may still rotate the tokens of the current config.
-  /// 0 until the first config is set. A successful login bumps it too (see [_parseResponse]).
+  /// 0 until the first config is set. A successful POST login sent under the current config bumps it too (see
+  /// [_parseResponse]).
   int _configGeneration = 0;
 
   /// config setter
@@ -121,7 +122,7 @@ class DaktelaConnector {
     logRequest('GET', endpoint, null, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var timeout = longPollingRequest ? _config.longPollingTimeout : _config.timeout;
-    var response = await _send('GET', endpoint, internalEndpoint, timeout, sent, (client) => client.get(uri, headers: headers));
+    var response = await _send(endpoint, internalEndpoint, timeout, sent, (client) => client.get(uri, headers: headers));
     return _parseResponse(response, nestedDecoding, uri, sent);
   }
 
@@ -136,7 +137,7 @@ class DaktelaConnector {
     logRequest('POST', endpoint, payload, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
-    var response = await _send('POST', endpoint, internalEndpoint, _config.timeout, sent, (client) => client.post(uri, body: body, headers: headers));
+    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => client.post(uri, body: body, headers: headers));
     return _parseResponse(response, nestedDecoding, uri, sent);
   }
 
@@ -151,7 +152,7 @@ class DaktelaConnector {
     logRequest('PUT', endpoint, payload, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
-    var response = await _send('PUT', endpoint, internalEndpoint, _config.timeout, sent, (client) => client.put(uri, body: body, headers: headers));
+    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => client.put(uri, body: body, headers: headers));
     return _parseResponse(response, nestedDecoding, uri, sent);
   }
 
@@ -164,7 +165,7 @@ class DaktelaConnector {
     Map<String, String> headers = prepareHeaders();
     logRequest('DELETE', endpoint, null, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
-    var response = await _send('DELETE', endpoint, internalEndpoint, _config.timeout, sent, (client) => client.delete(uri, headers: headers));
+    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => client.delete(uri, headers: headers));
     if (response.statusCode == 204) {
       _updateTokensFromCookies(response, sent.generation);
       return DaktelaResponse(response.statusCode, null, null);
@@ -177,8 +178,8 @@ class DaktelaConnector {
   /// HandshakeException) to a [DaktelaConnectionException]. Anything else, e.g. a FormatException for an invalid
   /// header value or an exception of the app's own custom client, propagates unchanged. HTTP error responses are not
   /// failures here; [parseResponse] maps them afterwards.
-  Future<http.Response> _send(String method, String endpoint, bool internalEndpoint, Duration timeout, _SentWith sent, Future<http.Response> Function(http.Client client) send) async {
-    var reportTimeout = _startTimeoutReport(method, endpoint, internalEndpoint);
+  Future<http.Response> _send(String endpoint, bool internalEndpoint, Duration timeout, _SentWith sent, Future<http.Response> Function(http.Client client) send) async {
+    var reportTimeout = _startTimeoutReport(sent.method, endpoint, internalEndpoint);
     try {
       return await send(_client).timeout(timeout);
     } on TimeoutException catch (e, st) {
@@ -286,8 +287,9 @@ class DaktelaConnector {
   /// - the values of `c_user=` and `c_refresh_token=` cookies;
   /// - the current access and refresh token values and [secrets], as is and percent-encoded, longest first. Only
   ///   values of 8 or more characters: a short value (e.g. a placeholder) would blank out unrelated text.
-  /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`) and a name longer
-  /// than [_maxNameLength] characters; their values are only redacted if they are tokens the token value pass knows.
+  /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`), and a name that
+  /// starts more than [_maxNameLength] characters after the previous separator (e.g. after a long run of text without
+  /// spaces); their values are only redacted if they are tokens the token value pass knows.
   String _redactText(String text, [Iterable<String> secrets = const []]) {
     var redacted = _redactPairs(text);
     redacted = redacted.replaceAllMapped(_tokenCookieInText, (match) => '${match[1]}=$_redacted');
@@ -332,9 +334,9 @@ class DaktelaConnector {
   /// can't hide a pair that starts inside it, and the length bound keeps the scan linear.
   static final _pairName = RegExp('''(?:^|[=&;#?\\s"'<>]|%3[Ff]|%26)(?=([^=&;#?\\s"'<>]{1,$_maxNameLength})=)''');
 
-  /// The value of a sensitive pair: a quoted value whole (to the end of the text if the quote isn't closed), else
-  /// up to `&`, `#`, whitespace, a quote, `<` or `>`.
-  static final _pairValue = RegExp(r'''"[^"]*"?|'[^']*'?|[^&#\s"'<>]*''');
+  /// The value of a sensitive pair: a quoted value whole, also with escaped quotes as in JSON-encoded text (`\"...\"`),
+  /// and to the end of the text if the quote isn't closed; else up to `&`, `#`, whitespace, a quote, `<` or `>`.
+  static final _pairValue = RegExp(r'''\\?"[^"]*"?|\\?'[^']*'?|[^&#\s"'<>]*''');
 
   /// Decodes `%XX` escapes byte by byte. It never throws and never gives up on the whole name: a sensitive name stays
   /// recognizable around a malformed escape (`bad%`) or one that isn't UTF-8 (`pass%E9`).
@@ -350,7 +352,7 @@ class DaktelaConnector {
   static final _loginPath = RegExp(r'/login(\.json)?$');
 
   static final _tokenInCookie = RegExp(r'\b(c_user|c_refresh_token)=[^;]*');
-  static final _tokenCookieInText = RegExp(r'''\b(c_user|c_refresh_token)=(?:"[^"]*"|[^;,\s"'<>&]*)''');
+  static final _tokenCookieInText = RegExp(r'''\b(c_user|c_refresh_token)=(?:\\?"[^"]*"?|[^;,\s"'<>&]*)''');
 
   static final _notAlphanumeric = RegExp('[^a-z0-9]');
   static const _sensitiveNameParts = ['password', 'passwd', 'pwd', 'token', 'secret', 'credential', 'authorization', 'apikey'];
@@ -394,7 +396,7 @@ class DaktelaConnector {
     var isLogin = _loginPath.hasMatch(requestUri?.path ?? '');
     // Tokens before logging, so nothing that goes wrong while logging can lose a rotation.
     _updateTokensFromCookies(response, sent.generation);
-    var loggedIn = isLogin && sent.method == 'POST' && (response.statusCode == 200 || response.statusCode == 201);
+    var loggedIn = isLogin && sent.method.toUpperCase() == 'POST' && (response.statusCode == 200 || response.statusCode == 201);
     if (loggedIn && sent.generation == _configGeneration) {
       // A login starts a new session, maybe of another user. Responses to requests sent before it must not rotate its
       // tokens, even when the app then sets a config that looks unchanged because this response already set them.

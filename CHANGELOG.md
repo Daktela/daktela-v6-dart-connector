@@ -6,7 +6,7 @@ Added:
 Fixed:
 - Security: credentials are removed from log messages. The connector replaces these with `***`:
   - the X-AUTH-TOKEN header and the `c_user` / `c_refresh_token` cookie values;
-  - values of `name=value` pairs with a sensitive name (see below), such as `accessToken=` or `password=`, wherever they appear in a message (logged URLs, JSON, HTML error pages, error texts). Not covered: a pair that is itself percent-encoded inside another value, and names longer than 128 characters; their values are only caught when they are tokens the connector knows (next rule);
+  - values of `name=value` pairs with a sensitive name (see below), such as `accessToken=` or `password=`, wherever they appear in a message (logged URLs, JSON, HTML error pages, error texts). Not covered: a pair that is itself percent-encoded inside another value, and a name that starts more than 128 characters after the previous separator (e.g. after a long run of text without spaces); their values are only caught when they are tokens the connector knows (next rule);
   - access and refresh token values of 8 or more characters, as is or percent-encoded, anywhere in a message: the current ones, those the request was sent with, and those the response sets;
   - values of keys whose name contains `password`, `passwd`, `pwd`, `token`, `secret`, `credential`, `authorization` or `apikey`, or ends with `pass`, or is `c_user` (any letter case, ignoring characters other than letters and digits), at any depth of payloads (including objects with `toJson()`), query maps, headers and JSON response bodies (objects and arrays);
   - the `result` of `login.json` responses, which is the token when `only_token` is set;
