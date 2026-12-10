@@ -161,6 +161,11 @@ void main() {
         expect([connector.config.accessToken, connector.config.refreshToken], ['token-a', 'refresh-relogin']);
       });
 
+      test('another instance with the same credentials does not get its token', () async {
+        await rotateDuringSwitch(requests['GET (long poll)']!, (a) => a.copyWith(url: 'tenant-b.test'));
+        expect([connector.config.url, connector.config.accessToken], ['tenant-b.test', 'token-a']);
+      });
+
       test('a login of another user starts a new session, even when its response already set the new token', () async {
         for (var setNewToken in <DaktelaConnectorConfig Function(DaktelaConnectorConfig current)>[
           (current) => current.copyWith(accessToken: 'token-b'),

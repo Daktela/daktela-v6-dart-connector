@@ -29,7 +29,7 @@ Configuration for `DaktelaConnector` with options:
 * `httpClient` - custom `http.Client` (for example with custom certificates). When not set, the connector creates one default client per zone and reuses it (a client provided through `http.runWithClient` is respected),
 * `acceptLanguage` - Accept-Language header value
 * `clientTimeZone` - client time zone (IANA TZ format, e.g. 'Europe/Prague'). NOTE: time zone is client's time zone so it's applied for authorized requests only.
-* `logger` - instance of `DaktelaLogger` that allows you to implement custom logging method. Credentials are replaced with `***` in log messages: the auth header and cookies, `accessToken` in URLs, the current token values, values of keys containing `password`, `token` or `secret`, and the token returned by login,
+* `logger` - instance of `DaktelaLogger` that allows you to implement custom logging method. Credentials are replaced with `***` in log messages: the auth header and cookies, values of sensitive `name=value` pairs in URLs and other text (`accessToken=`, `password=`, ...), token values of 8 or more characters (current, sent with the request, or set by the response; also percent-encoded), values of keys with sensitive names (containing `password`, `token`, `secret`, `apikey`, ...; the CHANGELOG has the full list), and the token returned by login,
 * `errors` - instance of `DaktelaErrorMessages` for overriding default error messages defined by connector (`general`, `timeout`, `unauthorized`, `notFound`, `connection`).
 
 ```dart

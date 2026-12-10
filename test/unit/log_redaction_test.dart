@@ -226,6 +226,44 @@ void main() {
     expect(allLogs(), isNot(contains('PW1')));
   });
 
+  test('a token of 8 or more characters is redacted percent-encoded too, e.g. inside another URL', () async {
+    configure(accessToken: 'tok+en/with=chars', body: '<a href="/login?next=%2Fhome%3Fs%3Dtok%2Ben%2Fwith%3Dchars">Log in</a>', status: 502);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), contains('next=%2Fhome%3Fs%3D***'));
+    expect(allLogs(), isNot(contains('tok%2Ben%2Fwith%3Dchars')));
+  });
+
+  test('token values under 8 characters are not replaced in free text, so a short placeholder does not blank out the log', () async {
+    configure(accessToken: 'abc1234', body: '{"result": {"note": "abc1234 abc12345"}}');
+    await connector.get('users.json');
+    expect(allLogs(), contains('note: abc1234 '));
+    configure(accessToken: 'abc12345', body: '{"result": {"note": "abc12345"}}');
+    await connector.get('users.json');
+    expect(allLogs(), isNot(contains('abc12345')));
+  });
+
+  test('a c_user cookie in text is redacted even where no name=value pair is recognized', () async {
+    configure(body: '{"error": ["Header Cookie:c_user=shrt1 rejected"]}', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), isNot(contains('shrt1')));
+    expect(allLogs(), contains('rejected'));
+  });
+
+  test('a percent-encoded sensitive name is recognized', () async {
+    configure(body: '{"error": ["see /x?pass%77ord=pw-enc"]}', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), isNot(contains('pw-enc')));
+  });
+
+  test('passwd keys and other sensitive headers (e.g. Authorization) are redacted', () async {
+    configure();
+    await connector.post('users.json', payload: {'passwd': 'pd-value'});
+    connector.logRequest('GET', 'users.json', null, null, {'Authorization': 'Bearer hdr-secret', 'Accept-Language': 'cs'});
+    expect(allLogs(), isNot(contains('pd-value')));
+    expect(allLogs(), isNot(contains('hdr-secret')));
+    expect(allLogs(), contains('Accept-Language: cs'));
+  });
+
   test('the login result is redacted even when the client does not attach the request to the response', () async {
     logs = [];
     connector.config = DaktelaConnectorConfig(

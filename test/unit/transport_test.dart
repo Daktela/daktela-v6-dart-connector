@@ -133,6 +133,22 @@ void main() {
       expect(logs.join('\n'), isNot(contains(_token)));
     });
 
+    test('a token the request was sent with is removed from the cause although the app set another config meanwhile', () async {
+      var failNow = Completer<void>();
+      connector.config = DaktelaConnectorConfig(
+        url: 'tenant-a.test',
+        accessToken: 'token-of-tenant-a',
+        httpClient: MockClient((request) async {
+          await failNow.future;
+          throw http.ClientException('Connection closed while receiving data (session token-of-tenant-a)', request.url);
+        }),
+      );
+      var inFlight = connector.get('users.json');
+      failWith((request) => http.ClientException('unused', request.url));
+      failNow.complete();
+      await expectLater(inFlight, throwsA(isTransportFailure.having((e) => '${e.cause}', 'cause', allOf(contains('Connection closed'), isNot(contains('token-of-tenant-a'))))));
+    });
+
     test('a token that cannot be sent in a header is rejected with an error that does not contain it', () async {
       var isRejection =
           isA<FormatException>().having((e) => e.message, 'message', allOf(contains('not allowed in an HTTP header'), isNot(contains('secret-')))).having((e) => e.source, 'source', isNull);

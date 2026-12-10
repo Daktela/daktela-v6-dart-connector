@@ -29,16 +29,15 @@ class DaktelaConnector {
   /// Bumped when the app sets a config for another instance or with other credentials (url, access token or refresh
   /// token differ), but not by a token rotation or a change of e.g. the language, so a response can tell whether it
   /// may still rotate the tokens of the current config.
+  /// 0 until the first config is set. A successful login bumps it too (see [_parseResponse]).
   int _configGeneration = 0;
-  bool _configured = false;
 
   /// config setter
   set config(DaktelaConnectorConfig config) {
-    if (!_configured || config.url != _config.url || config.accessToken != _config.accessToken || config.refreshToken != _config.refreshToken) {
+    if (_configGeneration == 0 || config.url != _config.url || config.accessToken != _config.accessToken || config.refreshToken != _config.refreshToken) {
       _configGeneration++;
     }
     _config = config;
-    _configured = true;
   }
 
   Map<String, String> prepareHeaders({Map<String, String>? headers}) {
@@ -203,7 +202,8 @@ class DaktelaConnector {
     if (error is http.ClientException) {
       var message = _redactText(error.message, secrets);
       var uri = error.uri;
-      var redactedUri = uri == null ? null : Uri.parse(_redactText('$uri', secrets));
+      // tryParse: a cleaned URL may no longer parse (e.g. *** as the port); then the copy has none.
+      var redactedUri = uri == null ? null : Uri.tryParse(_redactText('$uri', secrets));
       // toString() is checked too: a subclass may show more than its message and URL.
       var clean = message == error.message && redactedUri == uri && redactedText == text;
       return clean ? error : http.ClientException(message, redactedUri);
