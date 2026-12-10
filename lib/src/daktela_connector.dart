@@ -287,9 +287,10 @@ class DaktelaConnector {
   /// - the values of `c_user=` and `c_refresh_token=` cookies;
   /// - the current access and refresh token values and [secrets], as is and percent-encoded, longest first. Only
   ///   values of 8 or more characters: a short value (e.g. a placeholder) would blank out unrelated text.
-  /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`), and a name that
-  /// starts more than [_maxNameLength] characters after the previous separator (e.g. after a long run of text without
-  /// spaces); their values are only redacted if they are tokens the token value pass knows.
+  /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`); a pair whose `=`
+  /// comes more than [_maxNameLength] characters after the previous separator (e.g. after a long run of text without
+  /// spaces); and quoted values in text that is JSON-encoded twice or mixes escaped and unescaped quotes. Their values
+  /// are only redacted if they are tokens the token value pass knows.
   String _redactText(String text, [Iterable<String> secrets = const []]) {
     var redacted = _redactPairs(text);
     redacted = redacted.replaceAllMapped(_tokenCookieInText, (match) => '${match[1]}=$_redacted');
