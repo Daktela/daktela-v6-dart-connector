@@ -115,16 +115,45 @@ void main() {
       expect(config.accessToken, 'current-access');
     });
 
-    test('a response to a request started under an earlier config does not write its token into the new config', () async {
-      var pending = Completer<http.Response>();
-      connector.config = DaktelaConnectorConfig(url: 'tenant-a.test', accessToken: 'token-a', httpClient: MockClient((_) => pending.future));
-      var longPoll = connector.get('events', internalEndpoint: true, longPollingRequest: true);
-      // The app switches to another instance while the long poll is still running.
-      connector.config = DaktelaConnectorConfig(url: 'tenant-b.test', accessToken: 'token-b', httpClient: MockClient((_) async => http.Response('{}', 200)));
-      pending.complete(http.Response('{"result": null}', 200, headers: {'set-cookie': 'c_user=token-a-rotated; path=/'}));
-      await longPoll;
-      expect(connector.config.url, 'tenant-b.test');
-      expect(connector.config.accessToken, 'token-b');
+    group('a response to a request started before the app set a new config', () {
+      var requests = <String, Future<DaktelaResponse> Function()>{
+        'GET (long poll)': () => connector.get('events', internalEndpoint: true, longPollingRequest: true),
+        'POST': () => connector.post('tickets.json', payload: {}),
+        'PUT': () => connector.put('tickets/t1.json', payload: {}),
+        'DELETE (200)': () => connector.delete('tickets/t1.json'),
+        'DELETE (204)': () => connector.delete('tickets/t2.json'),
+      };
+
+      /// Starts [request] under config A, sets [next] while it is in flight, then lets the response rotate c_user.
+      Future<void> rotateDuringSwitch(Future<DaktelaResponse> Function() request, DaktelaConnectorConfig Function(DaktelaConnectorConfig a) next, {int status = 200}) async {
+        var pending = Completer<http.Response>();
+        connector.config = DaktelaConnectorConfig(url: 'tenant-a.test', accessToken: 'token-a', refreshToken: 'refresh-a', httpClient: MockClient((_) => pending.future));
+        var inFlight = request();
+        connector.config = next(connector.config);
+        pending.complete(http.Response(status == 204 ? '' : '{"result": null}', status, headers: {'set-cookie': 'c_user=token-a-rotated; path=/, c_refresh_token=refresh-a-rotated'}));
+        await inFlight;
+      }
+
+      requests.forEach((name, request) {
+        var status = name == 'DELETE (204)' ? 204 : 200;
+
+        test('$name: another instance does not get its token', () async {
+          await rotateDuringSwitch(request, (_) => DaktelaConnectorConfig(url: 'tenant-b.test', accessToken: 'token-b'), status: status);
+          expect([connector.config.url, connector.config.accessToken, connector.config.refreshToken], ['tenant-b.test', 'token-b', null]);
+        });
+
+        test('$name: a change of only e.g. the language keeps its rotation', () async {
+          await rotateDuringSwitch(request, (a) => a.copyWith(acceptLanguage: 'cs'), status: status);
+          expect([connector.config.accessToken, connector.config.refreshToken, connector.config.acceptLanguage], ['token-a-rotated', 'refresh-a-rotated', 'cs']);
+        });
+      });
+
+      test('other credentials on the same instance (e.g. after a new login) do not get its token', () async {
+        await rotateDuringSwitch(requests['GET (long poll)']!, (a) => a.copyWith(accessToken: 'token-relogin'));
+        expect(connector.config.accessToken, 'token-relogin');
+        await rotateDuringSwitch(requests['GET (long poll)']!, (a) => a.copyWith(refreshToken: 'refresh-relogin'));
+        expect([connector.config.accessToken, connector.config.refreshToken], ['token-a', 'refresh-relogin']);
+      });
     });
 
     test('concurrent requests under the same config still apply each rotation', () async {

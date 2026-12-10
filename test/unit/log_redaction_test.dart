@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:daktela_connector/daktela_connector.dart';
@@ -12,14 +13,21 @@ void main() {
   var connector = DaktelaConnector.instance;
   late List<String> logs;
 
-  void configure({DaktelaAuthType authType = DaktelaAuthType.header, String body = '{"result": null}', int status = 200, String? refreshToken}) {
+  void configure({
+    DaktelaAuthType authType = DaktelaAuthType.header,
+    String body = '{"result": null}',
+    int status = 200,
+    String accessToken = _token,
+    String? refreshToken,
+    Map<String, String> headers = const {},
+  }) {
     logs = [];
     connector.config = DaktelaConnectorConfig(
       url: 'example.test',
-      accessToken: _token,
+      accessToken: accessToken,
       refreshToken: refreshToken,
       authType: authType,
-      httpClient: MockClient((request) async => http.Response(body, status, request: request)),
+      httpClient: MockClient((request) async => http.Response(body, status, request: request, headers: headers)),
       logger: DaktelaLogger(
         level: DaktelaLogLevel.verbose,
         callback: (message, {error, stackTrace}) => logs.add(error == null ? message : '$message $error'),
@@ -123,6 +131,71 @@ void main() {
     configure(body: '{"error": ["Token $_token is not valid here"]}', status: 400);
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
     expect(allLogs(), isNot(contains(_token)));
+  });
+
+  test('query parameter auth: a short or percent-encoded token is redacted in the logged URL', () async {
+    // Under 8 characters, so only the URL pass can catch it, not the token value pass.
+    configure(authType: DaktelaAuthType.queryParam, accessToken: 'a+b/c=');
+    await connector.get('users.json');
+    expect(allLogs(), contains('accessToken=***'));
+    expect(allLogs(), isNot(contains('a+b/c=')));
+    expect(allLogs(), isNot(contains('a%2Bb%2Fc%3D')));
+  });
+
+  test('a sensitive query parameter of the app (e.g. password) is redacted in the logged URL, at the default level', () async {
+    configure();
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await connector.get('login.json', queryParameters: {'username': 'user_1', 'password': 'PW-in-query', 'refresh_token': 'RT-in-query'});
+    expect(allLogs(), contains('username=user_1'));
+    expect(allLogs(), isNot(contains('PW-in-query')));
+    expect(allLogs(), isNot(contains('RT-in-query')));
+  });
+
+  test('a token in an HTML-escaped URL is redacted, and the text after it is kept', () async {
+    configure(body: '<html>Bad gateway for /api/v6/users.json?take=5&amp;accessToken=abc123 on node-7</html>', status: 502);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), isNot(contains('abc123')));
+    expect(allLogs(), contains('accessToken=*** on node-7'));
+  });
+
+  test('a token the response rotates is redacted although it is logged before it is applied', () async {
+    configure(body: '{"result": {"session": "NEW-ROTATED-TOKEN-1234"}}', headers: {'set-cookie': 'c_user=NEW-ROTATED-TOKEN-1234; path=/'});
+    await connector.get('users.json');
+    expect(connector.config.accessToken, 'NEW-ROTATED-TOKEN-1234');
+    expect(allLogs(), isNot(contains('NEW-ROTATED-TOKEN-1234')));
+  });
+
+  test('a token the request was sent with is redacted although the app set another config before the response', () async {
+    var pending = Completer<http.Response>();
+    connector.config = DaktelaConnectorConfig(url: 'tenant-a.test', accessToken: 'token-of-tenant-a', httpClient: MockClient((_) => pending.future));
+    var inFlight = connector.get('users.json');
+    configure();
+    pending.complete(http.Response('{"result": {"echo": "token-of-tenant-a"}}', 200));
+    await inFlight;
+    expect(allLogs(), contains('echo'));
+    expect(allLogs(), isNot(contains('token-of-tenant-a')));
+  });
+
+  test('a token that starts with the other token is redacted in full', () async {
+    configure(refreshToken: '$_token-REFRESH-SUFFIX', body: '{"result": {"echo": "$_token-REFRESH-SUFFIX"}}');
+    await connector.get('users.json');
+    expect(allLogs(), isNot(contains('REFRESH-SUFFIX')));
+  });
+
+  test('other common credential names are redacted too', () async {
+    configure(body: '{"result": {"Authorization": "Bearer b-value", "apiKey": "k-value", "api-key": "k2-value", "pwd": "p-value", "pass": "p2-value", "credentials": "c-value"}}');
+    await connector.get('users.json');
+    for (var secret in ['b-value', 'k-value', 'k2-value', 'p-value', 'p2-value', 'c-value']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+  });
+
+  test('a JSON body that is not an object (e.g. a top-level array) is redacted by key', () async {
+    configure(body: '[{"name": "user_1", "accessToken": "OTHER-USER-TOKEN", "password": "PW1"}]', status: 500);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), contains('user_1'));
+    expect(allLogs(), isNot(contains('OTHER-USER-TOKEN')));
+    expect(allLogs(), isNot(contains('PW1')));
   });
 
   test('the login result is redacted even when the client does not attach the request to the response', () async {

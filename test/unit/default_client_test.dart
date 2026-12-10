@@ -3,8 +3,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
-// Kept alone in its own file: each test file runs in a fresh isolate, and the connector keeps its default client
-// for the life of the isolate, so no other test may send a request without a custom httpClient first.
+// Kept in its own file: each test file runs in a fresh isolate, so no request of another test has created a default
+// client in these tests' zones before they count the clients created.
 void main() {
   test('without a custom httpClient, one default client is created and reused', () async {
     var created = 0;

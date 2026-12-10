@@ -6,21 +6,22 @@ Added:
 Fixed:
 - Security: credentials are removed from log messages. The connector replaces these with `***`:
   - the X-AUTH-TOKEN header and the `c_user` / `c_refresh_token` cookie values;
-  - the `accessToken` query parameter, anywhere in a message (logged URLs, HTML error pages, error texts);
-  - the current access and refresh token values, anywhere in a message;
-  - values of keys whose name contains `password`, `token` or `secret` (any letter case), at any depth of payloads (including objects with `toJson()`), query maps and response bodies;
+  - values of query parameters with a sensitive name (see below), such as `accessToken` or `password`, anywhere in a message (logged URLs, HTML error pages, error texts);
+  - access and refresh token values of 8 or more characters, as is or percent-encoded, anywhere in a message: the current ones, those the request was sent with, and those the response sets;
+  - values of keys whose name contains `password`, `passwd`, `pwd`, `token`, `secret`, `credential`, `authorization` or `apikey` (any letter case, with or without `_` / `-`), or is `pass`, at any depth of payloads (including objects with `toJson()`), query maps, headers and JSON response bodies (objects and arrays);
   - the `result` of `login.json` responses, which is the token when `only_token` is set;
   - credentials in errors passed to the logger.
 
   Before, the login password and, in query parameter auth, the access token were logged even at the default `minimal` level. "Timeout" and "Connection failed" messages now respect the log level, so `DaktelaLogLevel.off` silences them.
-- Security: a response that arrives after the app set a new config (another instance or user) no longer writes its rotated token into the new config. Before, a long poll still running during the switch could send the old instance's token to the new one.
+- Security: a response that arrives after the app set a config for another instance or with other credentials (a different `url`, `accessToken` or `refreshToken`) no longer writes its rotated token into the new config. Before, a long poll still running during the switch could send the old instance's token to the new one. Setting a config that changes only other fields (e.g. `copyWith(acceptLanguage: 'cs')`) keeps the rotation.
+- Security: a token that can't be sent in a header (a control character such as a trailing "\n", or non-ASCII; or `;` in a cookie) is rejected with a `FormatException` that names the field but not the value. Before, dart:io threw a `FormatException` that contained the token.
 - A deleted or expired `c_user` / `c_refresh_token` cookie (for example `c_user=deleted; Max-Age=0`) no longer becomes the token; the current token is kept, and the server's next 401 tells the app to log in again. Several `Set-Cookie` headers in one response are now split correctly, even when an `Expires` date contains a comma.
 - The `Cookie` header no longer starts with "; " outside cookie auth, and isn't sent at all when there are no cookies. An empty refresh token isn't sent.
 - Without a custom `httpClient`, the connector created a new HTTP client for each request and never closed it. It now creates one default client per zone and reuses it.
 - Query parameter auth no longer adds `accessToken` to the caller's `queryParameters` map, so a reused map no longer carries the token, and a `const` map no longer throws.
 
 Changed:
-- **Exception types:** network failures used to escape as raw `http.ClientException`, `SocketException` or `HandshakeException`, without being logged. They now throw `DaktelaConnectionException`. If you caught those types, catch `DaktelaConnectionException` (or `DaktelaException`) instead, and read the original error from `cause`. Other exceptions, such as a `FormatException` for an invalid header value or your own custom client's exceptions, propagate unchanged, as before.
+- **Exception types:** network failures used to escape as raw `http.ClientException`, `SocketException` or `HandshakeException`, without being logged. They now throw `DaktelaConnectionException`. If you caught those types, catch `DaktelaConnectionException` (or `DaktelaException`) instead, and read the original error from `cause`. When the original error contains credentials (in query parameter auth, its URL holds the token), `cause` is a cleaned copy: a plain `http.ClientException`, or for other errors only their cleaned text. Other exceptions, such as a `FormatException` for an invalid header value or your own custom client's exceptions, propagate unchanged, as before.
 - **Default client:** connections are now kept alive and reused between requests, instead of opening a new one each time. The connector creates one default client per zone, so a client provided through `http.runWithClient` is still used inside that zone. To control the client explicitly (for example for tests or certificate pinning), set `DaktelaConnectorConfig.httpClient`.
 
 # 1.1.3

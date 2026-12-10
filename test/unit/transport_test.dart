@@ -118,6 +118,48 @@ void main() {
       expect(logs.join('\n'), isNot(contains(_token)));
     });
 
+    test('a sensitive query parameter of the app (e.g. password) is removed from the cause and the log', () async {
+      failWith((request) => http.ClientException('Connection refused', request.url));
+      await expectLater(
+        connector.get('login.json', queryParameters: {'username': 'user_1', 'password': 'PW-in-query'}),
+        throwsA(isTransportFailure.having((e) => e.cause, 'cause', isA<http.ClientException>().having((c) => '${c.uri}', 'uri', allOf(contains('password=***'), contains('username=user_1'))))),
+      );
+      expect(logs.join('\n'), isNot(contains('PW-in-query')));
+    });
+
+    test('a ClientException subclass that shows the token only in toString() is redacted too', () async {
+      failWith((request) => _VerboseClientException('Connection refused', request.url, 'session=$_token'));
+      await expectLater(connector.get('users.json'), throwsA(isTransportFailure.having((e) => '${e.cause}', 'cause', allOf(contains('Connection refused'), isNot(contains(_token))))));
+      expect(logs.join('\n'), isNot(contains(_token)));
+    });
+
+    test('a token that cannot be sent in a header is rejected with an error that does not contain it', () async {
+      var isRejection =
+          isA<FormatException>().having((e) => e.message, 'message', allOf(contains('not allowed in an HTTP header'), isNot(contains('secret-')))).having((e) => e.source, 'source', isNull);
+      void configure(DaktelaAuthType authType, {String accessToken = _token, String? refreshToken}) {
+        logs = [];
+        connector.config = DaktelaConnectorConfig(
+          url: 'example.test',
+          accessToken: accessToken,
+          refreshToken: refreshToken,
+          authType: authType,
+          httpClient: MockClient((_) async => http.Response('{"result": null}', 200)),
+          logger: DaktelaLogger(level: DaktelaLogLevel.verbose, callback: (message, {error, stackTrace}) => logs.add('$message $error')),
+        );
+      }
+
+      configure(DaktelaAuthType.header, accessToken: 'secret-access-token\n');
+      await expectLater(connector.get('users.json'), throwsA(isRejection.having((e) => e.message, 'message', contains('accessToken'))));
+      configure(DaktelaAuthType.cookie, accessToken: 'secret-access-token; lang=en');
+      await expectLater(connector.post('tickets.json', payload: {}), throwsA(isRejection));
+      configure(DaktelaAuthType.queryParam, refreshToken: 'secret-refresh-tokén');
+      await expectLater(connector.delete('tickets/t1.json'), throwsA(isRejection.having((e) => e.message, 'message', contains('refreshToken'))));
+      expect(logs, isEmpty);
+      // In the URL the token is percent-encoded, so query parameter auth still accepts it.
+      configure(DaktelaAuthType.queryParam, accessToken: 'secret-access-token\n');
+      await connector.get('users.json');
+    });
+
     test('nothing is logged when the log level is off', () async {
       failWith((request) => http.ClientException('Connection refused', request.url));
       connector.config = connector.config.copyWith(
@@ -186,3 +228,12 @@ void main() {
 }
 
 class _CertificatePinningException implements Exception {}
+
+class _VerboseClientException extends http.ClientException {
+  final String detail;
+
+  _VerboseClientException(String message, Uri uri, this.detail) : super(message, uri);
+
+  @override
+  String toString() => 'ClientException: $message ($detail)';
+}
