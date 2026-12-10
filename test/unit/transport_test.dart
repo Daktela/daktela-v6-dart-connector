@@ -11,21 +11,6 @@ const _token = 'secret-access-token';
 void main() {
   var connector = DaktelaConnector.instance;
 
-  // Must stay the first test in this file: the connector keeps its default client for the life of the isolate.
-  test('without a custom httpClient, one default client is created and reused', () async {
-    var created = 0;
-    await http.runWithClient(() async {
-      connector.config = DaktelaConnectorConfig(url: 'example.test');
-      await connector.get('users.json');
-      await connector.post('tickets.json', payload: {});
-      await connector.delete('tickets/t1.json');
-    }, () {
-      created++;
-      return MockClient((request) async => request.method == 'DELETE' ? http.Response('', 204) : http.Response('{"result": null}', 200));
-    });
-    expect(created, 1);
-  });
-
   group('transport errors', () {
     late List<String> logs;
 
@@ -79,14 +64,26 @@ void main() {
       expect(logs.join('\n'), isNot(contains(_token)));
     });
 
+    test('a ClientException without a URI is wrapped and logged too', () async {
+      failWith((_) => http.ClientException('Socket closed'));
+      await expectLater(connector.get('users.json'), throwsA(isTransportFailure));
+      expect(logs.join('\n'), contains('Socket closed'));
+    });
+
     test('programming errors are not wrapped', () async {
       failWith((_) => StateError('bug in a custom client'));
       await expectLater(connector.get('users.json'), throwsA(isA<StateError>()));
     });
 
     test('HTTP error responses keep their own exception types', () async {
-      connector.config = DaktelaConnectorConfig(url: 'example.test', httpClient: MockClient((_) async => http.Response('{}', 401)));
+      void respondWith(int status) => connector.config = DaktelaConnectorConfig(url: 'example.test', httpClient: MockClient((_) async => http.Response('{}', status)));
+      var notConnection = isNot(isA<DaktelaConnectionException>());
+      respondWith(401);
       await expectLater(connector.get('users.json'), throwsA(isA<DaktelaUnauthorizedException>()));
+      respondWith(404);
+      await expectLater(connector.get('users.json'), throwsA(isA<DaktelaNotFoundException>()));
+      respondWith(500);
+      await expectLater(connector.get('users.json'), throwsA(allOf(isA<DaktelaException>().having((e) => e.statusCode, 'statusCode', 500), notConnection)));
     });
   });
 

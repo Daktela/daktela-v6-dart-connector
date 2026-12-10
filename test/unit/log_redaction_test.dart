@@ -78,5 +78,25 @@ void main() {
     await expectLater(connector.delete('contacts/c1.json'), throwsA(isA<DaktelaException>()));
     expect(allLogs(), isNot(contains(_token)));
     expect(allLogs(), contains('Record is locked'));
+    expect(allLogs(), contains('accessToken=***'));
+  });
+
+  test('tokens inside lists are not logged', () async {
+    configure(body: '{"result": [{"name": "agent", "accessToken": "list-token"}]}');
+    await connector.get('users.json');
+    expect(allLogs(), isNot(contains('list-token')));
+    expect(allLogs(), contains('agent'));
+  });
+
+  test('the default minimal level is redacted too', () async {
+    configure(authType: DaktelaAuthType.queryParam, body: '{"result": "issued-token"}');
+    connector.config = connector.config.copyWith(
+      logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)), // level defaults to minimal
+    );
+    await connector.post('login.json', payload: {'username': 'user_1', 'password': 'password_1'});
+    expect(allLogs(), contains('POST login.json'));
+    expect(allLogs(), contains('accessToken=***'));
+    expect(allLogs(), isNot(contains('password_1')));
+    expect(allLogs(), isNot(contains(_token)));
   });
 }

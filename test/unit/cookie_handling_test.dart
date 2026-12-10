@@ -85,5 +85,46 @@ void main() {
       expect(config.accessToken, 'current-access');
       expect(config.refreshToken, 'new-refresh');
     });
+
+    test('a c_user value of "deleted" alone does not replace the token', () async {
+      var config = await afterResponseWith('c_user=deleted; path=/');
+      expect(config.accessToken, 'current-access');
+    });
+
+    test('Max-Age after an Expires date is still read when cookies are combined into one header', () async {
+      // Splitting on every comma would cut this cookie at "Thu," and lose Max-Age=0.
+      var config = await afterResponseWith('c_user=old-value; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0, c_refresh_token=new-refresh');
+      expect(config.accessToken, 'current-access');
+      expect(config.refreshToken, 'new-refresh');
+    });
+
+    test('attribute names are case-insensitive', () async {
+      expect((await afterResponseWith('c_user=new-access; MAX-AGE=0')).accessToken, 'current-access');
+      expect((await afterResponseWith('c_refresh_token=new-refresh; EXPIRES=Mon, 01 Jan 2001 00:00:00 GMT')).refreshToken, 'current-refresh');
+    });
+
+    test('an Expires date less than a day in the past still applies, to tolerate a device clock that runs ahead', () async {
+      var config = await afterResponseWith('c_user=new-access; expires=${_cookieDate(DateTime.now().subtract(const Duration(hours: 1)))}');
+      expect(config.accessToken, 'new-access');
+    });
+
+    test('an Expires date two days in the past does not replace the token', () async {
+      var config = await afterResponseWith('c_user=new-access; expires=${_cookieDate(DateTime.now().subtract(const Duration(days: 2)))}');
+      expect(config.accessToken, 'current-access');
+    });
+
+    test('two-digit years: 70 means 1970 and 69 means 2069', () async {
+      expect((await afterResponseWith('c_user=new-access; expires=Thu, 01-Jan-70 00:00:01 GMT')).accessToken, 'current-access');
+      expect((await afterResponseWith('c_user=new-access; expires=Tue, 01-Jan-69 00:00:00 GMT')).accessToken, 'new-access');
+    });
   });
+}
+
+/// Formats [time] like a Set-Cookie Expires date, e.g. "Thu, 01 Jan 2099 00:00:00 GMT".
+String _cookieDate(DateTime time) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var t = time.toUtc();
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${days[t.weekday - 1]}, ${two(t.day)} ${months[t.month - 1]} ${t.year} ${two(t.hour)}:${two(t.minute)}:${two(t.second)} GMT';
 }
