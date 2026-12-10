@@ -1,3 +1,18 @@
+# 1.2.0
+
+Added:
+- `DaktelaConnectionException` (status code 0) and the `DaktelaErrorMessages.connection` message (default "Connection failed"). They are thrown when a request gets no response at all, for example no network, a refused or reset connection, or a TLS failure. These errors used to escape as raw `ClientException`, `SocketException` or `HandshakeException`, and weren't logged.
+
+Fixed:
+- Security: logs no longer contain credentials. The X-AUTH-TOKEN header, the `c_user` and `c_refresh_token` cookies, the `accessToken` query parameter, values of `password`, `accessToken` and `refreshToken` keys in payloads, query maps and response bodies, and the token returned by `login.json` are replaced with `***`. Before, the login password and (in query parameter auth) the access token were logged even at the default `minimal` level.
+- Security: a deleted or expired `c_user` / `c_refresh_token` cookie (for example `c_user=deleted; Max-Age=0`) no longer replaces the current token. Several `Set-Cookie` headers in one response are now split correctly, even when an `Expires` date contains a comma.
+- The `Cookie` header no longer starts with "; " outside cookie auth, and isn't sent at all when there are no cookies. An empty refresh token isn't sent.
+- Without a custom `httpClient`, the connector created a new HTTP client for each request and never closed it. It now creates one default client and reuses it.
+- Query parameter auth no longer adds `accessToken` to the caller's `queryParameters` map, so a reused map no longer carries the token, and a `const` map no longer throws.
+
+Changed:
+- Because the default client is reused, connections to the instance are kept alive between requests instead of opening a new one each time.
+
 # 1.1.3
 
 Fixed:
