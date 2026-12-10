@@ -32,7 +32,7 @@ class DaktelaConnector {
 
   Map<String, String> prepareHeaders({Map<String, String>? headers}) {
     headers ??= {};
-    var cookie = '';
+    var cookies = <String>[];
     if (_config.userAgent.isNotEmpty) {
       headers['User-Agent'] = _config.userAgent;
     }
@@ -45,7 +45,7 @@ class DaktelaConnector {
         break;
       case DaktelaAuthType.cookie:
         if (_config.accessToken.isNotEmpty) {
-          cookie = 'c_user=${_config.accessToken}';
+          cookies.add('c_user=${_config.accessToken}');
         }
         break;
       case DaktelaAuthType.queryParam:
@@ -53,16 +53,17 @@ class DaktelaConnector {
         break;
     }
 
-    if (_config.refreshToken != null) {
-      cookie += '; c_refresh_token=${_config.refreshToken}';
+    var refreshToken = _config.refreshToken;
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      cookies.add('c_refresh_token=$refreshToken');
     }
     if (_config.acceptLanguage.isNotEmpty) {
-      cookie += '; lang=${config.acceptLanguage}';
-    }
-    if (_config.acceptLanguage.isNotEmpty) {
+      cookies.add('lang=${_config.acceptLanguage}');
       headers['Accept-Language'] = _config.acceptLanguage;
     }
-    headers['Cookie'] = cookie;
+    if (cookies.isNotEmpty) {
+      headers['Cookie'] = cookies.join('; ');
+    }
     if (_config.clientTimeZone.isNotEmpty) {
       headers['x-timezone-client'] = _config.clientTimeZone;
     }
@@ -240,31 +241,70 @@ class DaktelaConnector {
 
   void _updateTokensFromCookies(http.Response response) {
     var setCookie = response.headers['set-cookie'];
-    if (setCookie != null) {
-      String? newAccessToken;
-      String? newRefreshToken;
+    if (setCookie == null) return;
+    String? newAccessToken;
+    String? newRefreshToken;
 
-      var cookies = setCookie.split(',');
-
-      for (var raw in cookies) {
-        var trimmed = raw.trim();
-
-        if (trimmed.startsWith('c_user=')) {
-          var value = trimmed.split(';').first.split('=').skip(1).join('=');
-          newAccessToken = value;
-        } else if (trimmed.startsWith('c_refresh_token=')) {
-          var value = trimmed.split(';').first.split('=').skip(1).join('=');
-          newRefreshToken = value;
-        }
-      }
-
-      if (newAccessToken != null && newAccessToken != _config.accessToken || newRefreshToken != null && newRefreshToken != _config.refreshToken) {
-        _config = _config.copyWith(
-          accessToken: newAccessToken ?? _config.accessToken,
-          refreshToken: newRefreshToken ?? _config.refreshToken,
-        );
+    for (var cookie in setCookie.split(_setCookieSeparator)) {
+      var parts = cookie.split(';');
+      var nameValue = parts.first;
+      var separator = nameValue.indexOf('=');
+      if (separator <= 0) continue;
+      var name = nameValue.substring(0, separator).trim();
+      var value = nameValue.substring(separator + 1).trim();
+      if (name != 'c_user' && name != 'c_refresh_token') continue;
+      // A deleted or expired cookie means "forget it", not "use this value as the token".
+      if (value.isEmpty || value == 'deleted' || _isExpiredCookie(parts.skip(1))) continue;
+      if (name == 'c_user') {
+        newAccessToken = value;
+      } else {
+        newRefreshToken = value;
       }
     }
+
+    if (newAccessToken != null && newAccessToken != _config.accessToken || newRefreshToken != null && newRefreshToken != _config.refreshToken) {
+      _config = _config.copyWith(
+        accessToken: newAccessToken ?? _config.accessToken,
+        refreshToken: newRefreshToken ?? _config.refreshToken,
+      );
+    }
+  }
+
+  /// The http package joins multiple Set-Cookie headers with ", ". Only split where a new `name=` follows,
+  /// because Expires dates contain commas too ("Thu, 01-Jan-1970 ...").
+  static final _setCookieSeparator = RegExp(r',\s*(?=[^;,=\s]+=)');
+
+  /// Max-Age takes precedence over Expires (RFC 6265). An Expires date only counts as expired when it is
+  /// more than a day in the past, so a device clock that runs ahead doesn't discard a freshly rotated token.
+  bool _isExpiredCookie(Iterable<String> attributes) {
+    DateTime? expires;
+    for (var attribute in attributes) {
+      var separator = attribute.indexOf('=');
+      if (separator < 0) continue;
+      var key = attribute.substring(0, separator).trim().toLowerCase();
+      var value = attribute.substring(separator + 1).trim();
+      if (key == 'max-age') {
+        var seconds = int.tryParse(value);
+        if (seconds != null) return seconds <= 0;
+      } else if (key == 'expires') {
+        expires = _parseCookieDate(value);
+      }
+    }
+    return expires != null && expires.isBefore(DateTime.now().toUtc().subtract(const Duration(days: 1)));
+  }
+
+  static final _cookieDate = RegExp(r'(\d{1,2})[\s-]+([A-Za-z]{3})[A-Za-z]*[\s-]+(\d{2,4})\s+(\d{1,2}):(\d{2}):(\d{2})');
+  static const _months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+  /// Parses the cookie date formats servers send: "Thu, 01 Jan 1970 00:00:00 GMT" and "Thu, 01-Jan-1970 00:00:00 GMT".
+  DateTime? _parseCookieDate(String value) {
+    var match = _cookieDate.firstMatch(value);
+    if (match == null) return null;
+    var month = _months.indexOf(match.group(2)!.toLowerCase());
+    if (month < 0) return null;
+    var year = int.parse(match.group(3)!);
+    if (year < 100) year += year < 70 ? 2000 : 1900;
+    return DateTime.utc(year, month + 1, int.parse(match.group(1)!), int.parse(match.group(4)!), int.parse(match.group(5)!), int.parse(match.group(6)!));
   }
 
   String? _parseApiError(Map<String, dynamic> body) {
