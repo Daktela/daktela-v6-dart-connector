@@ -281,15 +281,15 @@ class DaktelaConnector {
   }
 
   /// Replaces with `***`, wherever they appear in [text]:
-  /// - the value of every `name=value` pair whose name is sensitive (see [_isSensitiveKey] and [_queryParameter]),
-  ///   e.g. `accessToken=` in a logged URL or in an HTML error page;
+  /// - the value of every `name=value` pair whose name is sensitive (see [_redactPairs]), e.g. `accessToken=` in a
+  ///   logged URL or in an HTML error page;
   /// - the values of `c_user=` and `c_refresh_token=` cookies;
   /// - the current access and refresh token values and [secrets], as is and percent-encoded, longest first. Only
   ///   values of 8 or more characters: a short value (e.g. a placeholder) would blank out unrelated text.
   /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`) is only redacted
   /// by the token value pass.
   String _redactText(String text, [Iterable<String> secrets = const []]) {
-    var redacted = text.replaceAllMapped(_queryParameter, (match) => _isSensitiveKey(_decodeName(match[2]!)) ? '${match[1]}$_redacted' : match[0]!);
+    var redacted = _redactPairs(text);
     redacted = redacted.replaceAllMapped(_tokenCookieInText, (match) => '${match[1]}=$_redacted');
     var forms = <String>{};
     for (var secret in [..._currentTokens, ...secrets]) {
@@ -304,16 +304,39 @@ class DaktelaConnector {
     return redacted;
   }
 
-  /// Logging must never throw: a malformed escape (`bad%`) or one that isn't UTF-8 (`jm%E9no`) keeps the raw name.
-  static String _decodeName(String name) {
-    try {
-      return Uri.decodeQueryComponent(name);
-    } on ArgumentError {
-      return name;
-    } on FormatException {
-      return name;
+  /// Replaces the value of every `name=value` pair in [text] whose name is sensitive (see [_isSensitiveKey]). Only a
+  /// sensitive pair consumes its value, so the value of a harmless pair (`Server=db1;Password=...`) can't hide one
+  /// that follows. Linear in the length of [text]: names are at most [_maxNameLength] characters.
+  static String _redactPairs(String text) {
+    StringBuffer? out;
+    var copied = 0;
+    for (var name in _pairName.allMatches(text)) {
+      // Matches inside a value that was just redacted are part of that value.
+      if (name.start < copied || !_isSensitiveKey(_decodeName(name[1]!))) continue;
+      (out ??= StringBuffer())
+        ..write(text.substring(copied, name.end))
+        ..write(_redacted);
+      copied = _pairValue.matchAsPrefix(text, name.end)!.end;
     }
+    return out == null ? text : (out..write(text.substring(copied))).toString();
   }
+
+  static const _maxNameLength = 128;
+
+  /// The name of a `name=value` pair (group 1) at the start of the text or after whitespace, `?`, `&` or `;` (so
+  /// `&amp;` in HTML too), or after an encoded `?` or `&` (`%3F`, `%26`; e.g. an endpoint with its own `?`, which
+  /// Uri.https encodes). The length bound keeps a long run without `=` from costing quadratic time.
+  static final _pairName = RegExp('''(?:^|[?&;\\s]|%3[Ff]|%26)([^=&;#?\\s"'<>]{1,$_maxNameLength})=''');
+
+  /// The value of a sensitive pair: a quoted value whole (to the end of the text if the quote isn't closed), else
+  /// up to `&`, `#`, whitespace, a quote, `<` or `>`.
+  static final _pairValue = RegExp(r'''"[^"]*"?|'[^']*'?|[^&#\s"'<>]*''');
+
+  /// Decodes `%XX` escapes byte by byte. It never throws and never gives up on the whole name: a sensitive name stays
+  /// recognizable around a malformed escape (`bad%`) or one that isn't UTF-8 (`pass%E9`).
+  static String _decodeName(String name) => name.replaceAllMapped(_percentEscape, (match) => String.fromCharCode(int.parse(match[1]!, radix: 16)));
+
+  static final _percentEscape = RegExp('%([0-9A-Fa-f]{2})');
 
   List<String> get _currentTokens => [_config.accessToken, if (_config.refreshToken != null) _config.refreshToken!];
 
@@ -322,10 +345,6 @@ class DaktelaConnector {
 
   static final _loginPath = RegExp(r'/login(\.json)?$');
 
-  /// A `name=value` pair at the start of the text or after whitespace, `?`, `&` or `;` (so `&amp;` in HTML too), or
-  /// after an encoded `?` or `&` (`%3F`, `%26`; e.g. an endpoint with its own `?`, which Uri.https encodes). A quoted
-  /// value is taken whole. Group 1 is everything before the value, group 2 the name.
-  static final _queryParameter = RegExp(r'''((?:^|[?&;\s]|%3[Ff]|%26)([^=&;#?\s"'<>]+)=)(?:"[^"]*"|'[^']*'|[^&#\s"'<>]*)''');
   static final _tokenInCookie = RegExp(r'\b(c_user|c_refresh_token)=[^;]*');
   static final _tokenCookieInText = RegExp(r'''\b(c_user|c_refresh_token)=(?:"[^"]*"|[^;,\s"'<>&]*)''');
 
@@ -340,16 +359,20 @@ class DaktelaConnector {
     return name == 'cuser' || name.endsWith('pass') || _sensitiveNameParts.any(name.contains);
   }
 
-  /// Returns a copy of [value] with the values of sensitive keys replaced, at any depth of maps and lists.
-  static dynamic _redactValue(dynamic value) {
+  /// Returns a copy of [value] with the values of sensitive keys replaced, in maps and lists. Levels deeper than
+  /// [_maxLogDepth] are replaced with `...`, so a deeply nested response can't overflow the stack while logging.
+  static dynamic _redactValue(dynamic value, [int depth = 0]) {
+    if ((value is Map || value is List) && depth >= _maxLogDepth) return '...';
     if (value is Map) {
-      return value.map((key, item) => MapEntry(key, _isSensitiveKey(key) ? _redacted : _redactValue(item)));
+      return value.map((key, item) => MapEntry(key, _isSensitiveKey(key) ? _redacted : _redactValue(item, depth + 1)));
     }
     if (value is List) {
-      return value.map(_redactValue).toList();
+      return value.map((item) => _redactValue(item, depth + 1)).toList();
     }
     return value;
   }
+
+  static const _maxLogDepth = 32;
 
   /// X-AUTH-TOKEN (and any other header with a sensitive name, see [_isSensitiveKey]) and the token cookies.
   static Map<String, String> _redactHeaders(Map<String, String> headers) => headers.map((name, value) {

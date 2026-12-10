@@ -28,10 +28,7 @@ void main() {
       refreshToken: refreshToken,
       authType: authType,
       httpClient: MockClient((request) async => http.Response(body, status, request: request, headers: headers)),
-      logger: DaktelaLogger(
-        level: DaktelaLogLevel.verbose,
-        callback: (message, {error, stackTrace}) => logs.add(error == null ? message : '$message $error'),
-      ),
+      logger: DaktelaLogger(level: DaktelaLogLevel.verbose, callback: (message, {error, stackTrace}) => logs.add(error == null ? message : '$message $error')),
     );
   }
 
@@ -262,6 +259,43 @@ void main() {
     expect(allLogs(), isNot(contains('pd-value')));
     expect(allLogs(), isNot(contains('hdr-secret')));
     expect(allLogs(), contains('Accept-Language: cs'));
+  });
+
+  test('a long run of encoded separators is logged in linear time, and a password after it is still redacted', () async {
+    // 5ae7817 took about 30 s on this and then stopped redacting name=value pairs for the rest of the message.
+    var hostile = '%26' * 70000;
+    configure(body: '{"result": {"text": "$hostile ?password=hunter2"}}');
+    var stopwatch = Stopwatch()..start();
+    await connector.get('users.json');
+    await connector.post('notes.json', payload: {'text': '$hostile ?password=hunter3'});
+    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(allLogs(), isNot(contains('hunter2')));
+    expect(allLogs(), isNot(contains('hunter3')));
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('the value of a harmless pair does not hide a sensitive pair after it', () async {
+    configure(body: '{"error": ["Server=db1;User Id=sa;Password=pw-1;Database=x", "lang=cs;password=pw-2", "x=1?password=pw-3", "https://h/a=b?password=pw-4"]}', status: 500);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['pw-1', 'pw-2', 'pw-3', 'pw-4']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('Server=db1;User Id=sa;Password=***'));
+  });
+
+  test('a name is recognized even when one of its escapes is not UTF-8', () async {
+    configure(body: '{"error": ["?pass%E9=pw-5", "?%70assword%FF=pw-6"]}', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), isNot(contains('pw-5')));
+    expect(allLogs(), isNot(contains('pw-6')));
+  });
+
+  test('a very deeply nested JSON body does not make logging fail the request', () async {
+    var depth = 10000;
+    configure(body: '{"result": {"deep": ${'[' * depth}"$_token"${']' * depth}}, "password": "pw-7"}');
+    var response = await connector.get('users.json');
+    expect(response.result, isA<Map>());
+    expect(allLogs(), contains('...'));
+    expect(allLogs(), isNot(contains('pw-7')));
   });
 
   test('the login result is redacted even when the client does not attach the request to the response', () async {
