@@ -69,7 +69,7 @@ var config = DaktelaConnectorConfig(
 * `level` - verbosity, a value of `DaktelaLogLevel`: `off`, `minimal` (default; request and response lines) or `verbose` (also headers and bodies),
 * `onRequestTimeout` - optional callback called when a request times out, with the HTTP method, the request path without query parameters, and the elapsed time.
 
-Credentials are replaced with `***` in log messages: the auth header and cookies, values of sensitive `name=value` pairs in URLs and other text (`accessToken=`, `password=`, ...), token values of 8 or more characters (current, sent with the request, or set by the response; also percent-encoded), values of keys with sensitive names (containing `password`, `token`, `secret`, `apikey`, ...; the CHANGELOG has the full list), and the token returned by login. Messages longer than 100,000 characters are cut after token values are replaced, and end with `... (N more characters)`.
+Credentials are replaced with `***` in log messages: the auth header and cookies, values of sensitive `name=value` pairs in URLs and other text (`accessToken=`, `password=`, ...), also percent-encoded inside another value (e.g. a URL with `%3Fpassword%3D...` in a query parameter), token values of 8 or more characters (current, sent with the request, or set by the response; also percent-encoded), values of keys with sensitive names (containing `password`, `token`, `secret`, `apikey`, ...; the CHANGELOG has the full list), and the token returned by login. Messages longer than 100,000 characters are cut after token values are replaced, and end with `... (N more characters)`.
 
 ### DaktelaConnector
 This class lets you send GET, POST, PUT and DELETE requests. Two steps are needed first:

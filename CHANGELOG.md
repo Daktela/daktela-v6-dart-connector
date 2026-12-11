@@ -1,3 +1,8 @@
+# 1.3.1
+
+Fixed:
+- Security: log redaction covers a sensitive `name=value` pair that is itself percent-encoded inside another value, such as a URL passed in a query parameter (`next=%2Fhome%3Fpassword%3D...`), also with lowercase escapes or when encoded more than once (`%253D`). Its value is replaced with `***`, up to where it ends encoded (e.g. `%26`). Before, it was redacted only if it was a token the connector knows. This was the last case listed as not covered.
+
 # 1.3.0
 
 1.2.1 should have been a minor version: it raised the minimum Dart SDK to 3.4 (through http 1.3.0), and it changed how redirects and custom clients behave. 1.3.0 releases it as one, and 1.2.1 is retracted on pub.dev. Everything in the 1.2.1 entry below is part of 1.3.0: when you upgrade from 1.2.0, read both.

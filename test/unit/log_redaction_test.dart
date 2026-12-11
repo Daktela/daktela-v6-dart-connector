@@ -252,6 +252,61 @@ void main() {
     expect(allLogs(), isNot(contains('pw-enc')));
   });
 
+  test('a sensitive pair percent-encoded inside another value is redacted, also when encoded more than once', () async {
+    configure(
+      body: jsonEncode({
+        'error': [
+          'login at /login?next=%2Fhome%3Fpassword%3Denc-1%26take%3D5 failed',
+          'next=%2fx%3ftoken%3denc-2',
+          'next=%252Fx%253Fpassword%253Denc-3%2526take%253D5',
+          'header=lang%3Dcs%3B%20c_user%3Denc-4',
+          'next=x%2Fc_user%3Denc-5',
+          'q=%3Fpassword%3D%22enc%20six%22%26a%3Dkept-1',
+          // The name after a closed encoded quote starts after it.
+          'q=%3Fpassword%3D%22enc-8%22b%3Dkept-5',
+          'next=%2Fhome%3Fs%3Dkept-2',
+          'next=a%3Dpassword%26b%3Dkept-3',
+          'reset password: next=a%3Dkept-6',
+          '<a href="%3Fapikey%3Denc-7">kept-4</a>',
+        ],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['enc-1', 'enc-2', 'enc-3', 'enc-4', 'enc-5', 'six', 'enc-7', 'enc-8']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    // The value ends where it ends encoded, so the rest is kept: the other pairs, and what follows the value.
+    expect(allLogs(), contains('login at /login?next=%2Fhome%3Fpassword%3D***%26take%3D5 failed'));
+    expect(allLogs(), contains('next=%252Fx%253Fpassword%253D***%2526take%253D5'));
+    expect(allLogs(), contains('q=%3Fpassword%3D***%26a%3Dkept-1'));
+    // A harmless encoded pair is kept, and so is a sensitive word that is a value, not a name.
+    for (var kept in ['kept-2', 'next=a%3Dpassword%26b%3Dkept-3', 'kept-4', 'b%3Dkept-5', 'kept-6']) {
+      expect(allLogs(), contains(kept), reason: kept);
+    }
+  });
+
+  test('a message that ends inside an encoded pair is logged', () async {
+    configure();
+    for (var url in [
+      'https://example.test/x?next=%3Fpassword%3D',
+      'https://example.test/x?next=%3Fpassword%253D',
+      'https://example.test/x?next=%3Fpassword%3D%22',
+      'https://example.test/x?next=%3Fpassword%3D%2',
+      // Only lowercase escapes in the whole message.
+      'https://example.test/x?next=%3fpassword%3denc-9',
+    ]) {
+      connector.logResponse(200, url, null);
+    }
+    expect(logs.where((message) => message.startsWith('->  200')), [
+      '->  200 https://example.test/x?next=%3Fpassword%3D***',
+      '->  200 https://example.test/x?next=%3Fpassword%253D***',
+      '->  200 https://example.test/x?next=%3Fpassword%3D***',
+      '->  200 https://example.test/x?next=%3Fpassword%3D***',
+      '->  200 https://example.test/x?next=%3fpassword%3d***',
+    ]);
+  });
+
   test('passwd keys and other sensitive headers (e.g. Authorization) are redacted', () async {
     configure();
     await connector.post('users.json', payload: {'passwd': 'pd-value'});
@@ -495,6 +550,11 @@ void main() {
       fill('xc${'%26' * 40}user=', 1000000),
       'password=${'\\' * 64}"${fill('x${'\\' * 63}"', 1000000)}',
       fill('c_user="', 1000000),
+      // Encoded pairs: many sensitive ones, long escape chains, an encoded quote that is never closed, long names.
+      fill('password%3Dx%26', 1000000),
+      fill('%${'25' * 60}3D', 1000000),
+      fill('x%2Fc_user%3D%2522', 1000000),
+      fill('${'%2F' * 40}%3D', 1000000),
     ];
     var stopwatch = Stopwatch()..start();
     for (var text in hostile) {
@@ -502,7 +562,9 @@ void main() {
       await connector.post('notes.json', payload: {'text': text});
     }
     expect(stopwatch.elapsed, lessThan(const Duration(seconds: 3)));
-    expect(logs.map((message) => message.length), everyElement(lessThan(100000 + 40)));
+    // Cut to 100,000 characters before the pair passes. *** can be longer than the value it replaces, by at most 3
+    // characters per pair of at least 5 (pwd=&), so a message stays under 1.6 times that.
+    expect(logs.map((message) => message.length), everyElement(lessThan(160000 + 40)));
   }, timeout: const Timeout(Duration(seconds: 60)));
 }
 

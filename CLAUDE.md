@@ -11,6 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 dart pub get
 dart analyze                                   # lint rules live in analysis_options.yaml
+dart format --line-length 200 lib test example  # CI checks this formatting
 dart test test/unit                            # offline unit tests (use these by default)
 dart test test/unit/transport_test.dart        # single file
 dart test test/unit/auth_type_test.dart -N 'default effectiveAuthType is header'   # single test by name
@@ -18,7 +19,7 @@ dart pub publish --dry-run                     # package validation
 dart run example/example.dart
 ```
 
-CI (`.github/workflows/ci.yml`) runs analyze, `dart test test/unit` and `dart pub publish --dry-run` on every PR and on pushes to `main`.
+CI (`.github/workflows/ci.yml`) runs analyze, the format check above, `dart test test/unit` and `dart pub publish --dry-run` on every PR and on pushes to `main`.
 
 `test/daktela_connector_test.dart` is an **integration** suite against a live Daktela instance. It reads `instance` and `accessToken` from `.env` (see `.env.example`; `.env` is gitignored) and fails in `setUp` without them. A bare `dart test` includes it, so run `dart test test/unit` unless you have a live instance.
 
@@ -35,12 +36,12 @@ CI (`.github/workflows/ci.yml`) runs analyze, `dart test test/unit` and `dart pu
   - A rotation applies only if the response belongs to the current *config generation*. The generation is bumped when `config` is set with a different `url`, `accessToken` or `refreshToken`, and by a successful `POST login.json`. Each request captures what it was sent with in `_SentWith` before it goes out.
   - When you add a field to `DaktelaConnectorConfig`, add it to `copyWith` too, or the first rotation drops it.
 - **Response decoding:** for 200/201 responses, `DaktelaResponse.result` is `body['result']`. With `nestedDecoding` (the default), a map result is unwrapped to `result['data']` and `total` is taken from `result['total']`. 401 and 404 throw `DaktelaUnauthorizedException` and `DaktelaNotFoundException`. A body that isn't a JSON object throws `DaktelaException` with the response's status code. Other errors flatten the API's nested `error` list or map into one `"key: msg, ..."` string, reading at most 32 levels deep (`_maxDepth`). `delete` also accepts 204.
-- **Log redaction is a security feature.** Every log message goes through `_log`, which runs `_redactText` on it. Never call `config.logger` directly. Redaction covers auth headers and cookies, sensitive `name=value` pairs, known token values (8+ chars, also percent-encoded), sensitive keys at any depth of payloads, query maps and bodies (`_isSensitiveKey`), and the login result. Its known limits are written in the `_redactText` doc comment and in `CHANGELOG.md`. If you change what gets redacted, update both and `test/unit/log_redaction_test.dart`. It must stay linear-time on hostile input: messages are cut at 100,000 characters (`_maxLogLength`) after the token pass, and in the pair pass each look back from an `=` stops at the previous separator (`=` is one), so each character is scanned a bounded number of times.
+- **Log redaction is a security feature.** Every log message goes through `_log`, which runs `_redactText` on it. Never call `config.logger` directly. Redaction covers auth headers and cookies, sensitive `name=value` pairs, known token values (8+ chars, also percent-encoded), sensitive keys at any depth of payloads, query maps and bodies (`_isSensitiveKey`), and the login result. Its known limits are written in the `_redactText` doc comment and in `CHANGELOG.md`. If you change what gets redacted, update both and `test/unit/log_redaction_test.dart`. It must stay linear-time on hostile input: messages are cut at 100,000 characters (`_maxLogLength`) after the token pass, and in the pair pass each look back from an `=` stops at the previous separator (`=` is one), so each character is scanned a bounded number of times. The pass for pairs that are themselves percent-encoded (`_redactEncodedPairs`, e.g. `%3Fpassword%3D` in a URL inside a query parameter) runs after it, only adds `***`, and is one scan forward.
 - **Query building:** `DaktelaQueryMap.build(...)` (an extension on `Map<String, dynamic>` in `lib/src/extensions/`) turns `DaktelaFilter`, `DaktelaSort`, `DaktelaPagination`, `search` and `fields` into the API's bracketed query keys, for example `filter[filters][0][field]` and `sort[0][dir]`. Filters nest recursively through `DaktelaFilter.filters`. A single value is written as a scalar unless the operator is `in` or `notin`.
 
 ## Conventions
 
 - Lint rules include `always_use_package_imports` (use `package:daktela_connector/src/...`, never relative imports) and `prefer_single_quotes`.
-- The existing code uses long lines (well past 80 columns). Don't reformat whole files with the default `dart format`.
+- The code uses long lines (well past 80 columns): format with `dart format --line-length 200`, never with the default 80 columns. CI fails on unformatted files in `lib`, `test` and `example`.
 - `CHANGELOG.md` entries are detailed and user-facing, grouped as Added / Fixed / Changed. Security fixes start with "Security:" and breaking changes are called out. Keep `README.md`'s config option and exception lists in sync with the code.
 - **Releases:** bump `version` in `pubspec.yaml`, add a `# X.Y.Z` entry at the top of `CHANGELOG.md`, and use a commit message like `X.Y.Z - Description`. Releases go through a PR into `main`. Publishing happens automatically when a bare version tag (`1.2.0`, no `v` prefix) is pushed: `.github/workflows/publish.yml` checks that the tag matches the `pubspec.yaml` version, runs analyze and the unit tests, then publishes over OIDC. Don't run `dart pub publish` from a working copy.

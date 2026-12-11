@@ -339,11 +339,11 @@ class DaktelaConnector {
   /// - the current access and refresh token values and [secrets], as is and percent-encoded, longest first. Only
   ///   values of 8 or more characters: a short value (e.g. a placeholder) would blank out unrelated text;
   /// - the value of every `name=value` pair whose name is sensitive (see [_redactPairs]), e.g. `accessToken=` in a
-  ///   logged URL or in an HTML error page, and the values of the `c_user=` and `c_refresh_token=` cookies.
+  ///   logged URL or in an HTML error page, and the values of the `c_user=` and `c_refresh_token=` cookies;
+  /// - the value of every pair that is itself percent-encoded and has a sensitive name (see [_redactEncodedPairs]),
+  ///   e.g. a URL with `%3Fpassword%3D` passed in another URL's query.
   /// A text longer than [maxLength] is cut to it after the token values are replaced, so the cut can't leave the start
-  /// of a token readable, and before the pair pass, which takes longer per character.
-  /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`). Its value is only
-  /// redacted if it is a token the connector knows.
+  /// of a token readable, and before the pair passes, which take longer per character.
   String _redactText(String text, Iterable<String> secrets, {int? maxLength}) {
     var forms = <String>{};
     for (var secret in [..._currentTokens, ...secrets]) {
@@ -363,7 +363,7 @@ class DaktelaConnector {
       cut = text.length - end;
       text = text.substring(0, end);
     }
-    text = _redactPairs(text);
+    text = _redactEncodedPairs(_redactPairs(text));
     return cut == 0 ? text : '$text... ($cut more characters)';
   }
 
@@ -471,6 +471,77 @@ class DaktelaConnector {
     }
     return end;
   }
+
+  /// Replaces the value of every pair that is itself percent-encoded and has a sensitive name, such as a URL passed in
+  /// another URL's query (`next=%2Fx%3Fpassword%3D...`), also when it is encoded more than once (`%253D`). Runs after
+  /// [_redactPairs] and only adds `***`, so nothing that pass redacted can show again. The name is the run of
+  /// characters before the encoded `=` up to a character [_isSensitivePair] stops at, as is or encoded, and is checked
+  /// by [_isSensitiveName] as is and once more decoded (`%2Fc_user`). The value runs up to `&`, whitespace, a quote,
+  /// `<` or `>`, as is or encoded; one that opens with an encoded quote runs to the same encoded quote, or to the end of
+  /// the text. Linear: one scan forward, in which the names are the runs between separators and each value is read once.
+  static String _redactEncodedPairs(String text) {
+    if (!text.contains('%') || !text.contains(_encodedEquals)) return text;
+    StringBuffer? out;
+    var copied = 0;
+    var nameStart = 0;
+    for (var i = 0; i < text.length;) {
+      var escape = _encodedCharacterAt(text, i);
+      if (escape == null) {
+        if (_nameSeparator.matchAsPrefix(text, i) != null) nameStart = i + 1;
+        i++;
+        continue;
+      }
+      var code = _encodedCode(escape);
+      if (code == _equalsSign && _isSensitiveEncodedName(text.substring(nameStart, i))) {
+        var end = _encodedValueEnd(text, escape.end);
+        (out ??= StringBuffer())
+          ..write(text.substring(copied, escape.end))
+          ..write(_redacted);
+        copied = i = nameStart = end;
+      } else {
+        if (_encodedNameSeparators.contains(code)) nameStart = escape.end;
+        i = escape.end;
+      }
+    }
+    return out == null ? text : (out..write(text.substring(copied))).toString();
+  }
+
+  static bool _isSensitiveEncodedName(String name) => name.isNotEmpty && (_isSensitiveName(name) || _isSensitiveName(_decodeName(name)));
+
+  /// The end of the value of an encoded pair that starts at [start] (see [_redactEncodedPairs]).
+  static int _encodedValueEnd(String text, int start) {
+    var opening = _encodedCharacterAt(text, start);
+    var quote = opening != null && _isQuote(_encodedCode(opening)) ? opening[0]!.toUpperCase() : null;
+    for (var i = quote == null ? start : opening!.end; i < text.length;) {
+      var escape = _encodedCharacterAt(text, i);
+      if (escape == null) {
+        if (quote == null && _valueTerminator.matchAsPrefix(text, i) != null) return i;
+        i++;
+      } else if (quote == null && _encodedValueTerminators.contains(_encodedCode(escape))) {
+        return i;
+      } else if (quote != null && escape[0]!.toUpperCase() == quote) {
+        return escape.end;
+      } else {
+        i = escape.end;
+      }
+    }
+    return text.length;
+  }
+
+  /// A `%XX` escape at [index], also one encoded again (`%25XX`, `%2525XX`, ...).
+  static Match? _encodedCharacterAt(String text, int index) => index < text.length && text.codeUnitAt(index) == _percentSign ? _encodedCharacter.matchAsPrefix(text, index) : null;
+
+  /// The character an escape found by [_encodedCharacterAt] stands for.
+  static int _encodedCode(Match escape) => int.parse(escape[1]!, radix: 16);
+
+  static final _encodedCharacter = RegExp('%(?:25)*([0-9A-Fa-f]{2})');
+  static final _encodedEquals = RegExp('%(?:25)*3[Dd]');
+  static final _valueTerminator = RegExp(r'''[&\s"'<>]''');
+  static const _percentSign = 0x25;
+  static const _encodedValueTerminators = {0x26, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x22, 0x27, 0x3C, 0x3E};
+
+  /// [_encodedValueTerminators], and the other characters a name stops at: `=`, `;`, `#` and `?`.
+  static const _encodedNameSeparators = {..._encodedValueTerminators, 0x3D, 0x3B, 0x23, 0x3F};
 
   static bool _isQuote(int codeUnit) => codeUnit == _doubleQuote || codeUnit == _singleQuote;
 

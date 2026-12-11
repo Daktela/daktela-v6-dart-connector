@@ -29,6 +29,10 @@ jobs:
       - name: Analyze
         run: dart analyze
 
+      # The code uses long lines (see CLAUDE.md).
+      - name: Check formatting
+        run: dart format --line-length 200 --output=none --set-exit-if-changed lib test example
+
       # test/daktela_connector_test.dart needs a live instance (.env), so only unit tests run here.
       - name: Unit tests
         run: dart test test/unit
