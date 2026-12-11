@@ -197,8 +197,8 @@ class DaktelaConnector {
   /// Sends the request without letting the client follow redirects: dart:io would send X-AUTH-TOKEN on to any host a
   /// redirect names (it only drops headers such as Authorization and Cookie for another origin), and a browser would
   /// too if that host allows the header. A GET is still redirected, as dart:io did, but only to the same origin (scheme,
-  /// host and port) and at most [_maxRedirects] times. Any other redirect is logged and its response returned as it
-  /// is, and maps to a [DaktelaException] with its status code. A browser client can't hand a redirect back: with
+  /// host and port) and at most [_maxRedirects] times. Any other redirect is logged, with where it leads but not its
+  /// query, and its response returned as it is, which maps to a [DaktelaException] with its status code. A browser client can't hand a redirect back: with
   /// followRedirects false it fails on every redirect, which maps to a [DaktelaConnectionException]. [secrets] are the
   /// tokens the request was sent with, to redact in the log.
   Future<http.Response> _request(http.Client client, String method, Uri uri, Map<String, String> headers, Iterable<String> secrets, [String? body]) async {
@@ -209,13 +209,15 @@ class DaktelaConnector {
         ..headers.addAll(headers);
       if (body != null) request.body = body;
       var response = await http.Response.fromStream(await client.send(request));
+      if (!_redirectStatusCodes.contains(response.statusCode)) return response;
       var location = response.headers['location'];
-      if (!_redirectStatusCodes.contains(response.statusCode) || location == null) return response;
-      var target = Uri.tryParse(location.trim());
+      var target = location == null ? null : Uri.tryParse(location.trim());
       target = target == null ? null : uri.resolveUri(target);
       String? notFollowed;
       if (method != 'GET') {
         notFollowed = 'only a GET is redirected';
+      } else if (location == null) {
+        notFollowed = 'no Location';
       } else if (target == null) {
         notFollowed = 'invalid Location';
       } else if (!_isSameOrigin(uri, target)) {
@@ -224,7 +226,9 @@ class DaktelaConnector {
         notFollowed = 'more than $_maxRedirects redirects';
       }
       if (notFollowed != null) {
-        _log('Redirect not followed ($notFollowed): ${response.statusCode} $location', secrets: secrets);
+        // Only where it leads: its query, or user info, can hold a signature or another one-time credential.
+        var leadsTo = target == null ? '' : ' ${target.scheme}:${target.hasAuthority ? '//${_hostPort(target)}' : ''}${target.path}';
+        _log('Redirect not followed ($notFollowed): ${response.statusCode}$leadsTo', secrets: secrets);
         return response;
       }
       uri = target!;
@@ -233,6 +237,8 @@ class DaktelaConnector {
 
   static const _redirectStatusCodes = [301, 302, 303, 307, 308];
   static const _maxRedirects = 5;
+
+  static String _hostPort(Uri uri) => '${uri.host.contains(':') ? '[${uri.host}]' : uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
 
   /// Hosts are compared as they are: Uri lowercases them.
   static bool _isSameOrigin(Uri a, Uri b) => a.scheme == b.scheme && a.host == b.host && a.port == b.port;

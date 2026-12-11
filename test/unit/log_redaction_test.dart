@@ -402,12 +402,13 @@ void main() {
   test('c_user after a character that is not part of a word is a cookie: its value is redacted, and its quote does not close a value', () async {
     configure(
       body: jsonEncode({
-        'error': ['x/c_user=ck-1 kept-1', 'token="\\"x/c_user="ck-2', 'token="a password="b x/c_user="ck-3" kept-2', 'xc_user=kept-3'],
+        // A cookie value can hold #: it doesn't end the value.
+        'error': ['x/c_user=ck-1 kept-1', 'Cookie: c_user=ab#ck-4', 'token="\\"x/c_user="ck-2', 'token="a password="b x/c_user="ck-3" kept-2', 'xc_user=kept-3'],
       }),
       status: 400,
     );
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
-    for (var secret in ['ck-1', 'ck-2', 'ck-3']) {
+    for (var secret in ['ck-1', 'ck-2', 'ck-3', 'ck-4']) {
       expect(allLogs(), isNot(contains(secret)), reason: secret);
     }
     // xc_user is no cookie name (no word boundary), as before.

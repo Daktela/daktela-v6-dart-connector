@@ -49,14 +49,29 @@ void main() {
   });
 
   test('a redirect that is not followed is logged with its Location, without the token', () async {
-    serve((request) => redirectTo('https://attacker.test/collect?accessToken=$_token&password=pw-1'), authType: DaktelaAuthType.queryParam);
+    serve((request) => redirectTo('https://user:pw-2@attacker.test/collect?accessToken=$_token&password=pw-1&sig=signature-1#frag'), authType: DaktelaAuthType.queryParam);
     var logs = <String>[];
     connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
     await expectLater(connector.get('users.json'), throwsStatus(302));
     await expectLater(connector.delete('users/u1.json'), throwsStatus(302));
-    expect(logs, contains('Redirect not followed (another origin): 302 https://attacker.test/collect?accessToken=***&password=***'));
-    expect(logs, contains(startsWith('Redirect not followed (only a GET is redirected): 302 ')));
-    expect(logs.join('\n'), isNot(contains(_token)));
+    // Where it leads, without user info, query or fragment, which can hold credentials the connector doesn't know.
+    expect(logs, contains('Redirect not followed (another origin): 302 https://attacker.test/collect'));
+    expect(logs, contains('Redirect not followed (only a GET is redirected): 302 https://attacker.test/collect'));
+    for (var secret in [_token, 'pw-1', 'pw-2', 'signature-1']) {
+      expect(logs.join('\n'), isNot(contains(secret)), reason: secret);
+    }
+    serve((_) => http.Response('', 302));
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await expectLater(connector.get('users.json'), throwsStatus(302));
+    expect(logs, contains('Redirect not followed (no Location): 302'));
+    serve((_) => redirectTo('http://[::1]:8080/a?sig=signature-2'));
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await expectLater(connector.get('users.json'), throwsStatus(302));
+    serve((_) => redirectTo('javascript:steal(1)'));
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await expectLater(connector.get('users.json'), throwsStatus(302));
+    expect(logs, containsAll(['Redirect not followed (another origin): 302 http://[::1]:8080/a', 'Redirect not followed (another origin): 302 javascript:steal(1)']));
+    expect(logs.join('\n'), isNot(contains('signature-2')));
   });
 
   test('the token the request was sent with is redacted from that log line after the app switched to another token', () async {
