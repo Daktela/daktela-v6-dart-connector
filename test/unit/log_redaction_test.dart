@@ -125,6 +125,9 @@ void main() {
   test('a token echoed in text, such as an HTML error page or an error message, is redacted', () async {
     configure(authType: DaktelaAuthType.queryParam, body: '<html>Bad gateway for /api/v6/users.json?accessToken=$_token</html>', status: 502);
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    // Checked before configure() below clears the logs.
+    expect(allLogs(), contains('Bad gateway'));
+    expect(allLogs(), isNot(contains(_token)));
     configure(body: '{"error": ["Token $_token is not valid here"]}', status: 400);
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
     expect(allLogs(), isNot(contains(_token)));
@@ -262,8 +265,9 @@ void main() {
           'header=lang%3Dcs%3B%20c_user%3Denc-4',
           'next=x%2Fc_user%3Denc-5',
           'q=%3Fpassword%3D%22enc%20six%22%26a%3Dkept-1',
-          // A query value isn't quoted: it goes on after its quoted part, up to a terminator.
-          'q=%3Fpassword%3D%22enc-8%22b-after%26kept-5',
+          // The name after a closed encoded quote starts after it, and a sensitive one is redacted too.
+          'q=%3Fpassword%3D%22enc-8%22b%3Dkept-5',
+          'q=%3Fpassword%3D%22enc-9%22token%3D%22enc%20ten%22',
           'next=%2Fhome%3Fs%3Dkept-2',
           'next=a%3Dpassword%26b%3Dkept-3',
           'reset password: next=a%3Dkept-6',
@@ -273,7 +277,7 @@ void main() {
       status: 400,
     );
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
-    for (var secret in ['enc-1', 'enc-2', 'enc-3', 'enc-4', 'enc-5', 'six', 'enc-7', 'enc-8', 'b-after']) {
+    for (var secret in ['enc-1', 'enc-2', 'enc-3', 'enc-4', 'enc-5', 'six', 'enc-7', 'enc-8', 'enc-9', 'ten']) {
       expect(allLogs(), isNot(contains(secret)), reason: secret);
     }
     // The value ends where it ends encoded, so the rest is kept: the other pairs, and what follows the value.
@@ -281,7 +285,7 @@ void main() {
     expect(allLogs(), contains('next=%252Fx%253Fpassword%253D***%2526take%253D5'));
     expect(allLogs(), contains('q=%3Fpassword%3D***%26a%3Dkept-1'));
     // A harmless encoded pair is kept, and so is a sensitive word that is a value, not a name.
-    for (var kept in ['kept-2', 'next=a%3Dpassword%26b%3Dkept-3', 'kept-4', 'password%3D***%26kept-5', 'kept-6']) {
+    for (var kept in ['kept-2', 'next=a%3Dpassword%26b%3Dkept-3', 'kept-4', 'b%3Dkept-5', 'kept-6']) {
       expect(allLogs(), contains(kept), reason: kept);
     }
   });
@@ -372,21 +376,26 @@ void main() {
     expect(logs, contains('->  200 https://example.test/api/v6/users.json?next=%2Flogin%3Fuser%3Da%26password%3D***'));
   });
 
-  test('a value that opens with a quote goes on after the quote closes, as a query value is not quoted', () async {
+  test('a value that opens with a quote, as is, JSON-escaped or encoded, is redacted up to its closing quote', () async {
     configure();
-    // Uri.https encodes ' as %27, at the depth of the =.
-    await connector.get('users.json', queryParameters: {'next': "/login?password='lq-1'lq-2&take=5"});
+    // Uri.https encodes ' as %27, at the depth of the =; the query map is logged decoded.
+    await connector.get('users.json', queryParameters: {'next': "/login?password='lq-1 b'&take=5"});
     // In JSON-encoded text the quote is escaped (\").
-    await connector.post('notes.json', payload: {'next': '%2Fx%3Fpassword%3D"lq-3 b"%26kept-1'});
+    await connector.post('notes.json', payload: {'next': '%2Fx%3Fpassword%3D"lq-2 b"%26kept-1'});
+    // Checked before configure() below clears the logs.
+    for (var secret in ['lq-1', 'lq-2']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('password%3D***%26take%3D5'));
+    expect(allLogs(), contains('password=***&take=5'));
+    expect(allLogs(), contains('password%3D***%26kept-1'));
     configure(
         body: jsonEncode({
-          'error': ["next=%2Fx%3Fpassword%3D'lq-4'lq-5%26kept-2"]
+          'error': ["next=%2Fx%3Fpassword%3D'lq-3 b'%26kept-2"]
         }),
         status: 400);
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
-    for (var secret in ['lq-1', 'lq-2', 'lq-3', 'lq-4', 'lq-5']) {
-      expect(allLogs(), isNot(contains(secret)), reason: secret);
-    }
+    expect(allLogs(), isNot(contains('lq-3')));
     expect(allLogs(), contains('password%3D***%26kept-2'));
   });
 
