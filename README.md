@@ -94,7 +94,7 @@ A successful request returns a `DaktelaResponse` with these properties:
 
 A request may throw a `DaktelaException` or one of its subclasses (`DaktelaUnauthorizedException`, `DaktelaNotFoundException`, `DaktelaConnectionException`). `DaktelaConnectionException` means the request got no response at all (no network, a refused or reset connection, a TLS failure). Like a timeout, it has `statusCode` 0, and its `cause` holds the original error with credentials removed. A token that can't be sent in an HTTP header (for example one ending with a newline) is rejected with a `FormatException`.
 
-The connector doesn't let the HTTP client follow redirects, so the access token can't reach another host. It follows the redirect of a GET request itself, only within the same origin (scheme, host and port) and at most 5 times. Any other redirect is logged and throws `DaktelaException` with the redirect's status code. In a browser, which doesn't show where a redirect leads, every redirect throws `DaktelaConnectionException`.
+The connector doesn't let the HTTP client follow redirects, so the access token can't reach another host. It follows the redirects dart:io followed itself, only within the same origin (scheme, host and port) and at most 5 times: those of a GET request, and a POST answered with 303 See Other, which it follows with a GET. Any other redirect is logged and throws `DaktelaException` with the redirect's status code. In a browser, which doesn't show where a redirect leads, every redirect throws `DaktelaConnectionException`.
 
 ```dart
 var connector = DaktelaConnector.instance..config = config;

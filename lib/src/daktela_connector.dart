@@ -196,11 +196,12 @@ class DaktelaConnector {
 
   /// Sends the request without letting the client follow redirects: dart:io would send X-AUTH-TOKEN on to any host a
   /// redirect names (it only drops headers such as Authorization and Cookie for another origin), and a browser would
-  /// too if that host allows the header. A GET is still redirected, as dart:io did, but only to the same origin (scheme,
-  /// host and port) and at most [_maxRedirects] times. Any other redirect is logged, with where it leads but not its
-  /// query, and its response returned as it is, which maps to a [DaktelaException] with its status code. A browser client can't hand a redirect back: with
-  /// followRedirects false it fails on every redirect, which maps to a [DaktelaConnectionException]. [secrets] are the
-  /// tokens the request was sent with, to redact in the log.
+  /// too if that host allows the header. The redirects dart:io followed are still followed, but only to the same origin
+  /// (scheme, host and port) and at most [_maxRedirects] times: that of a GET, and a POST answered with 303 See Other,
+  /// which is followed with a GET without the body. Any other redirect is logged, with where it leads but not its query,
+  /// and its response returned as it is, which maps to a [DaktelaException] with its status code. A browser client
+  /// can't hand a redirect back: with followRedirects false it fails on every redirect, which maps to a
+  /// [DaktelaConnectionException]. [secrets] are the tokens the request was sent with, to redact in the log.
   Future<http.Response> _request(http.Client client, String method, Uri uri, Map<String, String> headers, Iterable<String> secrets, [String? body]) async {
     for (var redirects = 0;; redirects++) {
       // Built like BaseClient builds it for client.get() and the others: headers first, then the body.
@@ -214,8 +215,8 @@ class DaktelaConnector {
       var target = location == null ? null : Uri.tryParse(location.trim());
       target = target == null ? null : uri.resolveUri(target);
       String? notFollowed;
-      if (method != 'GET') {
-        notFollowed = 'only a GET is redirected';
+      if (method != 'GET' && (method != 'POST' || response.statusCode != 303)) {
+        notFollowed = 'only a GET, or a POST answered with 303, is redirected';
       } else if (location == null) {
         notFollowed = 'no Location';
       } else if (target == null) {
@@ -232,6 +233,10 @@ class DaktelaConnector {
         return response;
       }
       uri = target!;
+      if (method == 'POST') {
+        method = 'GET';
+        body = null;
+      }
     }
   }
 

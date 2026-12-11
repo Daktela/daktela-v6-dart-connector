@@ -1,4 +1,14 @@
-# 1.2.1
+# 1.3.0
+
+1.2.1 should have been a minor version: it raised the minimum Dart SDK to 3.4 (through http 1.3.0), and it changed how redirects and custom clients behave. 1.3.0 releases it as one, and 1.2.1 is retracted on pub.dev. Everything in the 1.2.1 entry below is part of 1.3.0: when you upgrade from 1.2.0, read both.
+
+Fixed:
+- A POST answered with 303 See Other is followed again within the same origin, with a GET without the body, as dart:io followed it up to 1.2.0. 1.2.1 threw `DaktelaException` with status 303 instead. A 303 to another origin still throws, so the token isn't sent there.
+
+Changed:
+- **SDK constraint:** the package now states the Dart 3.4 minimum that 1.2.1 already required through http 1.3.0 (`sdk: ">=3.4.0 <4.0.0"`).
+
+# 1.2.1 (retracted, see 1.3.0)
 
 Fixed:
 - Security: the access token is no longer sent to another host when the server answers with a redirect. dart:io followed the redirects of GET requests, and POST requests answered with 303, to any host, and kept the `X-AUTH-TOKEN` header there; it only drops headers such as `Authorization` and `Cookie` for another origin. A browser does the same if the other host allows the header. The connector now tells the client not to follow redirects, and follows the redirect of a GET request itself, only within the same origin (scheme, host and port) and at most 5 times. A custom `httpClient` must honour `BaseRequest.followRedirects` for this; the http package's own clients do.
