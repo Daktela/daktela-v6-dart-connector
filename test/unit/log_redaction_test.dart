@@ -378,6 +378,132 @@ void main() {
     await connector.post('login.json', payload: {'username': 'user_1', 'password': 'password_1'});
     expect(allLogs(), isNot(contains('issued-token')));
   });
+
+  test('a sensitive name at the end of a run without separators is found, however long the run', () async {
+    configure();
+    await connector.post(
+      'notes.json',
+      payload: {
+        'after a value': 'note=${'x' * 130},password=long-1',
+        'url path': 'https://h/${'p' * 200}/password=long-2',
+        'base64': '${'QUJD' * 50}password=long-3',
+        'c_user after an encoded &': '${'x' * 200}%26c_user=long-4',
+        'very long': '${'y' * 5000}_token=long-5',
+        // 1.2.1 first looked at the last 128 characters only; this window began inside the %26 and lost it.
+        'window edge': 'a%26${'_' * 120}c_user=long-6',
+        'window edge, escapes': 'a%26${'%2D' * 40}_c_user=long-7',
+      },
+    );
+    for (var secret in ['long-1', 'long-2', 'long-3', 'long-4', 'long-5', 'long-6', 'long-7']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+  });
+
+  test('c_user after a character that is not part of a word is a cookie: its value is redacted, and its quote does not close a value', () async {
+    configure(
+      body: jsonEncode({
+        // A cookie value can hold #: it doesn't end the value.
+        'error': ['x/c_user=ck-1 kept-1', 'Cookie: c_user=ab#ck-4', 'token="\\"x/c_user="ck-2', 'token="a password="b x/c_user="ck-3" kept-2', 'xc_user=kept-3'],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['ck-1', 'ck-2', 'ck-3', 'ck-4']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    // xc_user is no cookie name (no word boundary), as before.
+    for (var kept in ['kept-1', 'kept-2', 'kept-3']) {
+      expect(allLogs(), contains(kept), reason: kept);
+    }
+  });
+
+  test('c_user is found as the part after an encoded separator, but not across one', () async {
+    configure();
+    await connector.post('notes.json', payload: {'a': 'x%26c_user%26=enc-ck-1', 'b': 'x%26a%26c_user=enc-ck-2', 'harmless': 'xc%26user=kept-1'});
+    expect(allLogs(), isNot(contains('enc-ck-1')));
+    expect(allLogs(), isNot(contains('enc-ck-2')));
+    expect(allLogs(), contains('kept-1'));
+  });
+
+  test('quoted values in text that is JSON-encoded twice are redacted whole', () async {
+    configure();
+    // The payload is JSON-encoded once more for the log, so the quotes are logged as \\\".
+    await connector.post('notes.json', payload: {
+      'note': jsonEncode({'message': 'password="twice encoded" next=1'})
+    });
+    // The value, with the three backslashes of its quote, is replaced as a whole.
+    expect(allLogs(), contains(r'{\"message\":\"password=*** next=1\"}'));
+    expect(allLogs(), isNot(contains('twice')));
+    expect(allLogs(), isNot(contains('encoded')));
+    expect(allLogs(), contains('next=1'));
+  });
+
+  test('a quoted value ends only at a quote escaped the same way that does not open the value of a sensitive pair', () async {
+    // Decoded, the error reads:
+    //   password=\"a token="mixed-1" tail         (opened with an escaped quote, never closed by one)
+    //   password=\"a \\\"quoted\\\" mixed-2\" next=2   (a JSON-encoded value with an escaped quote inside)
+    //   password="a token="plain-1" tail-3         (a sensitive pair inside a quoted value)
+    configure(
+      body: r'''{"error": ["password=\\\"a token=\"mixed-1\" tail", "password=\\\"a \\\\\\\"quoted\\\\\\\" mixed-2\\\" next=2", "password=\"a token=\"plain-1\" tail-3"]}''',
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    // The first value runs past the second password's opening quote, to the next \" (after mixed-2).
+    expect(allLogs(), contains('->  Response: {error: [password=*** next=2, password=*** tail-3]}'));
+  });
+
+  test('an unquoted value that runs into the quoted value of another sensitive pair takes that value too', () async {
+    configure(body: '{"error": ["apikey=XYZ;password=\\"run-into-1\\" kept-1", "${'p' * 130}token=abc;password=\\"run-into-2\\" kept-2", "token=abc;x=\\"kept-3\\""]}', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    // The same text in a payload is logged JSON-encoded, with escaped quotes. (The mock answers this with 400 too.)
+    await expectLater(connector.post('notes.json', payload: {'note': 'apikey=XYZ;password="run-into-3" kept-4'}), throwsA(isA<DaktelaException>()));
+    for (var secret in ['run-into-1', 'run-into-2', 'run-into-3']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    // The quoted value of a harmless pair is kept.
+    for (var kept in ['kept-1', 'kept-2', 'kept-3', 'kept-4']) {
+      expect(allLogs(), contains(kept), reason: kept);
+    }
+  });
+
+  test('a long message is cut, after token values are replaced, so no part of a token is left', () async {
+    configure();
+    const prefix = '->  Response: ';
+    // The token starts 10 characters before the cut, a password value 5.
+    connector.logResponse(200, 'https://example.test/', '${'a' * (99990 - prefix.length)}$_token ${'b' * 1000}');
+    connector.logResponse(200, 'https://example.test/', '${'a' * (99986 - prefix.length)}password=hunter-cut');
+    // A cut is not made between the halves of a surrogate pair.
+    connector.logResponse(200, 'https://example.test/', '${'a' * (99999 - prefix.length)}\u{1F600}${'c' * 10}');
+    var responses = logs.where((message) => message.startsWith(prefix)).toList();
+    expect(responses, hasLength(3));
+    // 100994 characters once the token is ***: 100000 are kept.
+    expect(responses[0], isNot(contains('secret-acc')));
+    expect(responses[0], contains('a*** b'));
+    expect(responses[0], endsWith('b... (994 more characters)'));
+    expect(responses[0].length, 100000 + '... (994 more characters)'.length);
+    // The cut leaves password=hunte, which the pair pass then redacts.
+    expect(responses[1], endsWith('password=***... (5 more characters)'));
+    expect(responses[2], endsWith('a... (12 more characters)'));
+  });
+
+  test('hostile text is logged in bounded time: it is cut before the pair passes, and each pass is linear', () async {
+    configure();
+    String fill(String unit, int length) => (unit * (length ~/ unit.length + 1)).substring(0, length);
+    var hostile = [
+      fill('${'%26' * 42}=', 1000000),
+      fill('${'a' * 127}=', 1000000),
+      fill('xc${'%26' * 40}user=', 1000000),
+      'password=${'\\' * 64}"${fill('x${'\\' * 63}"', 1000000)}',
+      fill('c_user="', 1000000),
+    ];
+    var stopwatch = Stopwatch()..start();
+    for (var text in hostile) {
+      connector.logResponse(200, 'https://example.test/', text);
+      await connector.post('notes.json', payload: {'text': text});
+    }
+    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 3)));
+    expect(logs.map((message) => message.length), everyElement(lessThan(100000 + 40)));
+  }, timeout: const Timeout(Duration(seconds: 60)));
 }
 
 class _User {

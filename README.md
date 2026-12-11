@@ -33,7 +33,7 @@ Configuration for `DaktelaConnector` with these options:
   * `DaktelaAuthType.cookie` - token in the Cookie header (`c_user`)
   * `DaktelaAuthType.queryParam` - token in the URL query parameter `accessToken`
 * `cookieAuth` - **@deprecated**, use `authType` instead. Used only when `authType` is not set: `true` sends the access token in the Cookie header (same as `DaktelaAuthType.cookie`), `false` (default) sends it in the X-AUTH-TOKEN header (same as `DaktelaAuthType.header`). Before version 1.1.0, `false` meant the token was added to the query parameters; use `DaktelaAuthType.queryParam` for that,
-* `httpClient` - custom `http.Client` (for example with custom certificates). When not set, the connector creates one default client per zone and reuses it (a client provided through `http.runWithClient` is respected),
+* `httpClient` - custom `http.Client` (for example with custom certificates). When not set, the connector creates one default client per zone and reuses it (a client provided through `http.runWithClient` is respected). Requests are sent with the client's `send` method, and a custom client must honour `BaseRequest.followRedirects`, as the http package's own clients do (see redirects below),
 * `acceptLanguage` - value of the Accept-Language header (also sent as the `lang` cookie),
 * `clientTimeZone` - the client's time zone in IANA format, for example `'Europe/Prague'`, sent in the `x-timezone-client` header. The server applies it to authorized requests only,
 * `logger` - instance of `DaktelaLogger`, which lets you plug in your own logging (see [Logging](#logging)),
@@ -69,7 +69,7 @@ var config = DaktelaConnectorConfig(
 * `level` - verbosity, a value of `DaktelaLogLevel`: `off`, `minimal` (default; request and response lines) or `verbose` (also headers and bodies),
 * `onRequestTimeout` - optional callback called when a request times out, with the HTTP method, the request path without query parameters, and the elapsed time.
 
-Credentials are replaced with `***` in log messages: the auth header and cookies, values of sensitive `name=value` pairs in URLs and other text (`accessToken=`, `password=`, ...), token values of 8 or more characters (current, sent with the request, or set by the response; also percent-encoded), values of keys with sensitive names (containing `password`, `token`, `secret`, `apikey`, ...; the CHANGELOG has the full list), and the token returned by login.
+Credentials are replaced with `***` in log messages: the auth header and cookies, values of sensitive `name=value` pairs in URLs and other text (`accessToken=`, `password=`, ...), token values of 8 or more characters (current, sent with the request, or set by the response; also percent-encoded), values of keys with sensitive names (containing `password`, `token`, `secret`, `apikey`, ...; the CHANGELOG has the full list), and the token returned by login. Messages longer than 100,000 characters are cut after token values are replaced, and end with `... (N more characters)`.
 
 ### DaktelaConnector
 This class lets you send GET, POST, PUT and DELETE requests. Two steps are needed first:
@@ -93,6 +93,8 @@ A successful request returns a `DaktelaResponse` with these properties:
 * `headers` (`Map<String, String>`) - response headers.
 
 A request may throw a `DaktelaException` or one of its subclasses (`DaktelaUnauthorizedException`, `DaktelaNotFoundException`, `DaktelaConnectionException`). `DaktelaConnectionException` means the request got no response at all (no network, a refused or reset connection, a TLS failure). Like a timeout, it has `statusCode` 0, and its `cause` holds the original error with credentials removed. A token that can't be sent in an HTTP header (for example one ending with a newline) is rejected with a `FormatException`.
+
+The connector doesn't let the HTTP client follow redirects, so the access token can't reach another host. It follows the redirect of a GET request itself, only within the same origin (scheme, host and port) and at most 5 times. Any other redirect is logged and throws `DaktelaException` with the redirect's status code. In a browser, which doesn't show where a redirect leads, every redirect throws `DaktelaConnectionException`.
 
 ```dart
 var connector = DaktelaConnector.instance..config = config;
