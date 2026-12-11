@@ -262,8 +262,8 @@ void main() {
           'header=lang%3Dcs%3B%20c_user%3Denc-4',
           'next=x%2Fc_user%3Denc-5',
           'q=%3Fpassword%3D%22enc%20six%22%26a%3Dkept-1',
-          // The name after a closed encoded quote starts after it.
-          'q=%3Fpassword%3D%22enc-8%22b%3Dkept-5',
+          // A query value isn't quoted: it goes on after its quoted part, up to a terminator.
+          'q=%3Fpassword%3D%22enc-8%22b-after%26kept-5',
           'next=%2Fhome%3Fs%3Dkept-2',
           'next=a%3Dpassword%26b%3Dkept-3',
           'reset password: next=a%3Dkept-6',
@@ -273,7 +273,7 @@ void main() {
       status: 400,
     );
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
-    for (var secret in ['enc-1', 'enc-2', 'enc-3', 'enc-4', 'enc-5', 'six', 'enc-7', 'enc-8']) {
+    for (var secret in ['enc-1', 'enc-2', 'enc-3', 'enc-4', 'enc-5', 'six', 'enc-7', 'enc-8', 'b-after']) {
       expect(allLogs(), isNot(contains(secret)), reason: secret);
     }
     // The value ends where it ends encoded, so the rest is kept: the other pairs, and what follows the value.
@@ -281,7 +281,7 @@ void main() {
     expect(allLogs(), contains('next=%252Fx%253Fpassword%253D***%2526take%253D5'));
     expect(allLogs(), contains('q=%3Fpassword%3D***%26a%3Dkept-1'));
     // A harmless encoded pair is kept, and so is a sensitive word that is a value, not a name.
-    for (var kept in ['kept-2', 'next=a%3Dpassword%26b%3Dkept-3', 'kept-4', 'b%3Dkept-5', 'kept-6']) {
+    for (var kept in ['kept-2', 'next=a%3Dpassword%26b%3Dkept-3', 'kept-4', 'password%3D***%26kept-5', 'kept-6']) {
       expect(allLogs(), contains(kept), reason: kept);
     }
   });
@@ -298,24 +298,28 @@ void main() {
           // A name encoded twice, fully decoded.
           'next=x%252Fc_user%253Ddeep-4',
           'next=Cookie%253Ac_user%253Ddeep-5',
-          // An encoded quote after an encoded backslash doesn't close the value; after two it does.
-          'q=%3Fpassword%3D%22a%5C%22deep-6%22%26kept-3',
-          'q=%3Fpassword%3D%22a%5C%5C%22kept-4',
-          // A quote encoded deeper than the = doesn't open a quoted value: it is part of the value.
+          // An encoded quote after an encoded backslash doesn't close the quoted part, so the space after it doesn't end
+          // the value; after two backslashes it does.
+          'q=%3Fpassword%3D%22a%5C%22%20deep-6%22%26kept-3',
+          'q=%3Fpassword%3D%22a%5C%5C%22%20kept-4',
+          // A quote encoded deeper than the = doesn't open a quoted part: it is part of the value, which a space encoded
+          // as deep as the = ends.
           'next=%2Fx%3Fpassword%3D%2522a%2522deep-7%26kept-5',
+          'next=%2Fx%3Fpassword%3D%2522deep-8%20kept-6%2522',
         ],
       }),
       status: 400,
     );
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
-    for (var secret in ['deep-1', 'deep-2', 'deep-3', 'deep-4', 'deep-5', 'deep-6', 'deep-7']) {
+    for (var secret in ['deep-1', 'deep-2', 'deep-3', 'deep-4', 'deep-5', 'deep-6', 'deep-7', 'deep-8']) {
       expect(allLogs(), isNot(contains(secret)), reason: secret);
     }
     expect(allLogs(), contains('password%3D***%26kept-1'));
     expect(allLogs(), contains('password%253D***%26kept-2'));
     expect(allLogs(), contains('password%3D***%26kept-3'));
-    expect(allLogs(), contains('password%3D***kept-4'));
+    expect(allLogs(), contains('password%3D***%20kept-4'));
     expect(allLogs(), contains('password%3D***%26kept-5'));
+    expect(allLogs(), contains('password%3D***%20kept-6%2522'));
   });
 
   test('an encoded value that opens with a quote as is, or holds an apostrophe, is redacted whole; it ends where it should', () async {
@@ -366,6 +370,24 @@ void main() {
       expect(allLogs(), isNot(contains(part)), reason: part);
     }
     expect(logs, contains('->  200 https://example.test/api/v6/users.json?next=%2Flogin%3Fuser%3Da%26password%3D***'));
+  });
+
+  test('a value that opens with a quote goes on after the quote closes, as a query value is not quoted', () async {
+    configure();
+    // Uri.https encodes ' as %27, at the depth of the =.
+    await connector.get('users.json', queryParameters: {'next': "/login?password='lq-1'lq-2&take=5"});
+    // In JSON-encoded text the quote is escaped (\").
+    await connector.post('notes.json', payload: {'next': '%2Fx%3Fpassword%3D"lq-3 b"%26kept-1'});
+    configure(
+        body: jsonEncode({
+          'error': ["next=%2Fx%3Fpassword%3D'lq-4'lq-5%26kept-2"]
+        }),
+        status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['lq-1', 'lq-2', 'lq-3', 'lq-4', 'lq-5']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('password%3D***%26kept-2'));
   });
 
   test('a message that ends inside an encoded pair is logged', () async {

@@ -523,25 +523,43 @@ class DaktelaConnector {
   static String _decodeFully(String name) => name.replaceAllMapped(_encodedCharacter, (escape) => String.fromCharCode(_encodedCode(escape)));
 
   /// The end of the value of an encoded pair (see [_redactEncodedPairs]) that starts at [start]. [depth] is the length
-  /// of the pair's encoded `=` (`%3D`, `%253D`, ...). A value that opens with a quote as is runs as in [_valueEnd]: a
-  /// quote is often left as is (`Uri.encodeComponent` and JavaScript's `encodeURIComponent` don't encode `'`). One that
-  /// opens with a quote encoded as deep as the `=` runs to the same encoded quote, not one after an odd number of
-  /// backslashes encoded as deep (`%5C%22`), or to the end of the text. Any other value runs up to `&`, whitespace, `<`
-  /// or `>`, as is or encoded no deeper than the `=`, or a `"` as is: one encoded deeper is part of the value
-  /// (`%3Dp%2520w` is the value `p%20w`), and so is a `'` or an encoded quote (`it's`, `it%27s`).
+  /// of the pair's encoded `=` (`%3D`, `%253D`, ...). A value runs up to `&`, whitespace, `<` or `>`, as is or encoded
+  /// no deeper than the `=`, or a `"` as is: one encoded deeper is part of the value (`%3Dp%2520w` is the value
+  /// `p%20w`), and so are a `'` and an encoded quote (`it's`, `it%27s`), as `Uri.encodeComponent` and JavaScript's
+  /// `encodeURIComponent` don't encode `'`. A quoted part at the start, opened by a quote as is (see [_valueEnd]) or
+  /// one encoded as deep as the `=`, is read to its closing quote first, so a terminator inside it doesn't end the
+  /// value; a query value isn't quoted, so the value goes on after it (`'ab'cd`).
   static int _encodedValueEnd(String text, int start, int depth) {
+    var unquoted = start;
     var rawQuote = _openingQuote(text, start);
-    if (rawQuote != null) return _quotedValueEnd(text, start, rawQuote);
     var opening = _encodedCharacterAt(text, start);
-    var quote = opening != null && opening[0]!.length == depth && _isQuote(_encodedCode(opening)) ? opening[0] : null;
-    for (var i = quote == null ? start : opening!.end; i < text.length;) {
+    if (rawQuote != null) {
+      unquoted = _quotedValueEnd(text, start, rawQuote);
+    } else if (opening != null && opening[0]!.length == depth && _isQuote(_encodedCode(opening))) {
+      unquoted = _encodedQuotedEnd(text, opening.end, opening[0]!, depth);
+    }
+    for (var i = unquoted; i < text.length;) {
       var escape = _encodedCharacterAt(text, i);
       if (escape == null) {
-        if (quote == null && _encodedValueTerminator.matchAsPrefix(text, i) != null) return i;
+        if (_encodedValueTerminator.matchAsPrefix(text, i) != null) return i;
         i++;
-      } else if (quote == null && escape[0]!.length <= depth && _encodedValueTerminators.contains(_encodedCode(escape))) {
+      } else if (escape[0]!.length <= depth && _encodedValueTerminators.contains(_encodedCode(escape))) {
         return i;
-      } else if (quote != null && escape[0] == quote && !_isEscapedQuote(text, i, depth)) {
+      } else {
+        i = escape.end;
+      }
+    }
+    return text.length;
+  }
+
+  /// The end of a quoted part opened by the encoded [quote] (see [_encodedValueEnd]), searched from [from]: after the
+  /// same encoded quote, not one after an odd number of backslashes encoded as deep (`%5C%22`), or the end of the text.
+  static int _encodedQuotedEnd(String text, int from, String quote, int depth) {
+    for (var i = from; i < text.length;) {
+      var escape = _encodedCharacterAt(text, i);
+      if (escape == null) {
+        i++;
+      } else if (escape[0] == quote && !_isEscapedQuote(text, i, depth)) {
         return escape.end;
       } else {
         i = escape.end;
