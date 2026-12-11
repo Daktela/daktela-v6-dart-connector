@@ -45,6 +45,9 @@ void main() {
       serve((request) => request.url.host == 'example.test' ? redirectTo('https://attacker.test/collect') : result('leaked'), authType: authType);
       await expectLater(connector.get('users.json'), throwsStatus(302), reason: '$authType');
       expect(requests, hasLength(1), reason: '$authType');
+      serve((request) => request.url.host == 'example.test' ? redirectTo('https://attacker.test/collect', 303) : result('leaked'), authType: authType);
+      await expectLater(connector.post('tickets.json', payload: {}), throwsStatus(303), reason: 'POST $authType');
+      expect(requests, hasLength(1), reason: 'POST $authType');
     }
   });
 
@@ -56,7 +59,7 @@ void main() {
     await expectLater(connector.delete('users/u1.json'), throwsStatus(302));
     // Where it leads, without user info, query or fragment, which can hold credentials the connector doesn't know.
     expect(logs, contains('Redirect not followed (another origin): 302 https://attacker.test/collect'));
-    expect(logs, contains('Redirect not followed (only a GET is redirected): 302 https://attacker.test/collect'));
+    expect(logs, contains('Redirect not followed (only a GET, or a POST answered with 303, is redirected): 302 https://attacker.test/collect'));
     for (var secret in [_token, 'pw-1', 'pw-2', 'signature-1']) {
       expect(logs.join('\n'), isNot(contains(secret)), reason: secret);
     }
@@ -124,12 +127,30 @@ void main() {
     expect(requests, hasLength(6));
   });
 
-  test('POST, PUT and DELETE are not redirected, as before', () async {
-    serve((_) => redirectTo('/api/v6/other.json', 303));
-    await expectLater(connector.post('tickets.json', payload: {}), throwsStatus(303));
-    await expectLater(connector.put('tickets/t1.json', payload: {}), throwsStatus(303));
-    await expectLater(connector.delete('tickets/t1.json'), throwsStatus(303));
-    expect(requests, hasLength(3));
+  test('a POST answered with 303 is followed within the same origin with a GET without the body, as dart:io did', () async {
+    serve((request) => request.method == 'POST' ? redirectTo('/api/v6/tickets/t1.json', 303) : result({'name': 't1'}));
+    var response = await connector.post('tickets.json', payload: {'title': 'new'});
+    expect(response.result, {'name': 't1'});
+    expect(requests.map((request) => '${request.method} ${request.url}'), [
+      'POST https://example.test/api/v6/tickets.json',
+      'GET https://example.test/api/v6/tickets/t1.json',
+    ]);
+    expect(requests.last.body, isEmpty);
+    expect(requests.last.headers['X-AUTH-TOKEN'], _token);
+  });
+
+  test('other redirects of a POST, and those of a PUT or DELETE, are not followed, as dart:io did not follow them', () async {
+    for (var status in [301, 302, 307, 308]) {
+      serve((_) => redirectTo('/api/v6/other.json', status));
+      await expectLater(connector.post('tickets.json', payload: {}), throwsStatus(status), reason: '$status');
+      expect(requests, hasLength(1), reason: '$status');
+    }
+    for (var status in [301, 302, 303, 307, 308]) {
+      serve((_) => redirectTo('/api/v6/other.json', status));
+      await expectLater(connector.put('tickets/t1.json', payload: {}), throwsStatus(status), reason: 'PUT $status');
+      await expectLater(connector.delete('tickets/t1.json'), throwsStatus(status), reason: 'DELETE $status');
+      expect(requests, hasLength(2), reason: '$status');
+    }
   });
 
   test('a redirect without a usable Location is returned as a DaktelaException, not a FormatException', () async {

@@ -389,7 +389,7 @@ void main() {
         'base64': '${'QUJD' * 50}password=long-3',
         'c_user after an encoded &': '${'x' * 200}%26c_user=long-4',
         'very long': '${'y' * 5000}_token=long-5',
-        // 1.2.1 first looked at the last 128 characters only; this window began inside the %26 and lost it.
+        // A draft of 1.2.1 looked at the last 128 characters only; this window began inside the %26 and lost it.
         'window edge': 'a%26${'_' * 120}c_user=long-6',
         'window edge, escapes': 'a%26${'%2D' * 40}_c_user=long-7',
       },
