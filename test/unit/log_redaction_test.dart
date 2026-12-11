@@ -379,7 +379,7 @@ void main() {
     expect(allLogs(), isNot(contains('issued-token')));
   });
 
-  test('a sensitive name after a long run of text without separators is still found: the last 128 characters count', () async {
+  test('a sensitive name at the end of a run without separators is found, however long the run', () async {
     configure();
     await connector.post(
       'notes.json',
@@ -388,10 +388,31 @@ void main() {
         'url path': 'https://h/${'p' * 200}/password=long-2',
         'base64': '${'QUJD' * 50}password=long-3',
         'c_user after an encoded &': '${'x' * 200}%26c_user=long-4',
+        'very long': '${'y' * 5000}_token=long-5',
+        // 1.2.1 first looked at the last 128 characters only; this window began inside the %26 and lost it.
+        'window edge': 'a%26${'_' * 120}c_user=long-6',
+        'window edge, escapes': 'a%26${'%2D' * 40}_c_user=long-7',
       },
     );
-    for (var secret in ['long-1', 'long-2', 'long-3', 'long-4']) {
+    for (var secret in ['long-1', 'long-2', 'long-3', 'long-4', 'long-5', 'long-6', 'long-7']) {
       expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+  });
+
+  test('c_user after a character that is not part of a word is a cookie: its value is redacted, and its quote does not close a value', () async {
+    configure(
+      body: jsonEncode({
+        'error': ['x/c_user=ck-1 kept-1', 'token="\\"x/c_user="ck-2', 'token="a password="b x/c_user="ck-3" kept-2', 'xc_user=kept-3'],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['ck-1', 'ck-2', 'ck-3']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    // xc_user is no cookie name (no word boundary), as before.
+    for (var kept in ['kept-1', 'kept-2', 'kept-3']) {
+      expect(allLogs(), contains(kept), reason: kept);
     }
   });
 

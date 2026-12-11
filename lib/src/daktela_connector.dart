@@ -122,7 +122,7 @@ class DaktelaConnector {
     logRequest('GET', endpoint, null, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var timeout = longPollingRequest ? _config.longPollingTimeout : _config.timeout;
-    var response = await _send(endpoint, internalEndpoint, timeout, sent, (client) => _request(client, 'GET', uri, headers));
+    var response = await _send(endpoint, internalEndpoint, timeout, sent, (client) => _request(client, 'GET', uri, headers, sent.tokens));
     return _parseResponse(response, nestedDecoding, uri, sent);
   }
 
@@ -137,7 +137,7 @@ class DaktelaConnector {
     logRequest('POST', endpoint, payload, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
-    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => _request(client, 'POST', uri, headers, body));
+    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => _request(client, 'POST', uri, headers, sent.tokens, body));
     return _parseResponse(response, nestedDecoding, uri, sent);
   }
 
@@ -152,7 +152,7 @@ class DaktelaConnector {
     logRequest('PUT', endpoint, payload, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
     var body = jsonEncode(payload);
-    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => _request(client, 'PUT', uri, headers, body));
+    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => _request(client, 'PUT', uri, headers, sent.tokens, body));
     return _parseResponse(response, nestedDecoding, uri, sent);
   }
 
@@ -165,7 +165,7 @@ class DaktelaConnector {
     Map<String, String> headers = prepareHeaders();
     logRequest('DELETE', endpoint, null, queryParameters, headers);
     var uri = _buildUri(endpoint, queryParameters, internal: internalEndpoint);
-    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => _request(client, 'DELETE', uri, headers));
+    var response = await _send(endpoint, internalEndpoint, _config.timeout, sent, (client) => _request(client, 'DELETE', uri, headers, sent.tokens));
     if (response.statusCode == 204) {
       _updateTokensFromCookies(response, sent.generation);
       return DaktelaResponse(response.statusCode, null, null);
@@ -197,10 +197,11 @@ class DaktelaConnector {
   /// Sends the request without letting the client follow redirects: dart:io would send X-AUTH-TOKEN on to any host a
   /// redirect names (it only drops headers such as Authorization and Cookie for another origin), and a browser would
   /// too if that host allows the header. A GET is still redirected, as dart:io did, but only to the same origin (scheme,
-  /// host and port) and at most [_maxRedirects] times. Any other redirect response is returned as it is, and maps to a
-  /// [DaktelaException] with its status code. A browser client can't hand a redirect back: with followRedirects false
-  /// it fails on every redirect, which maps to a [DaktelaConnectionException].
-  static Future<http.Response> _request(http.Client client, String method, Uri uri, Map<String, String> headers, [String? body]) async {
+  /// host and port) and at most [_maxRedirects] times. Any other redirect is logged and its response returned as it
+  /// is, and maps to a [DaktelaException] with its status code. A browser client can't hand a redirect back: with
+  /// followRedirects false it fails on every redirect, which maps to a [DaktelaConnectionException]. [secrets] are the
+  /// tokens the request was sent with, to redact in the log.
+  Future<http.Response> _request(http.Client client, String method, Uri uri, Map<String, String> headers, Iterable<String> secrets, [String? body]) async {
     for (var redirects = 0;; redirects++) {
       // Built like BaseClient builds it for client.get() and the others: headers first, then the body.
       var request = http.Request(method, uri)
@@ -209,21 +210,32 @@ class DaktelaConnector {
       if (body != null) request.body = body;
       var response = await http.Response.fromStream(await client.send(request));
       var location = response.headers['location'];
-      if (method != 'GET' || !_redirectStatusCodes.contains(response.statusCode) || location == null || redirects == _maxRedirects) {
+      if (!_redirectStatusCodes.contains(response.statusCode) || location == null) return response;
+      var target = Uri.tryParse(location.trim());
+      target = target == null ? null : uri.resolveUri(target);
+      String? notFollowed;
+      if (method != 'GET') {
+        notFollowed = 'only a GET is redirected';
+      } else if (target == null) {
+        notFollowed = 'invalid Location';
+      } else if (!_isSameOrigin(uri, target)) {
+        notFollowed = 'another origin';
+      } else if (redirects == _maxRedirects) {
+        notFollowed = 'more than $_maxRedirects redirects';
+      }
+      if (notFollowed != null) {
+        _log('Redirect not followed ($notFollowed): ${response.statusCode} $location', secrets: secrets);
         return response;
       }
-      var target = Uri.tryParse(location.trim());
-      if (target == null) return response;
-      target = uri.resolveUri(target);
-      if (!_isSameOrigin(uri, target)) return response;
-      uri = target;
+      uri = target!;
     }
   }
 
   static const _redirectStatusCodes = [301, 302, 303, 307, 308];
   static const _maxRedirects = 5;
 
-  static bool _isSameOrigin(Uri a, Uri b) => a.scheme == b.scheme && a.host.toLowerCase() == b.host.toLowerCase() && a.port == b.port;
+  /// Hosts are compared as they are: Uri lowercases them.
+  static bool _isSameOrigin(Uri a, Uri b) => a.scheme == b.scheme && a.host == b.host && a.port == b.port;
 
   /// Returns [error] without credentials. Errors without credentials are returned unchanged, so details such as an
   /// OS error code are kept. A [http.ClientException] with credentials becomes a plain [http.ClientException] with
@@ -316,10 +328,9 @@ class DaktelaConnector {
   /// - the current access and refresh token values and [secrets], as is and percent-encoded, longest first. Only
   ///   values of 8 or more characters: a short value (e.g. a placeholder) would blank out unrelated text;
   /// - the value of every `name=value` pair whose name is sensitive (see [_redactPairs]), e.g. `accessToken=` in a
-  ///   logged URL or in an HTML error page;
-  /// - the values of `c_user=` and `c_refresh_token=` cookies.
+  ///   logged URL or in an HTML error page, and the values of the `c_user=` and `c_refresh_token=` cookies.
   /// A text longer than [maxLength] is cut to it after the token values are replaced, so the cut can't leave the start
-  /// of a token readable, and before the pair passes, which take longer per character.
+  /// of a token readable, and before the pair pass, which takes longer per character.
   /// Not covered: a pair that is itself percent-encoded inside another value (`%3Fpassword%3D...`). Its value is only
   /// redacted if it is a token the connector knows.
   String _redactText(String text, Iterable<String> secrets, {int? maxLength}) {
@@ -341,7 +352,7 @@ class DaktelaConnector {
       cut = text.length - end;
       text = text.substring(0, end);
     }
-    text = _redactTokenCookies(_redactPairs(text));
+    text = _redactPairs(text);
     return cut == 0 ? text : '$text... ($cut more characters)';
   }
 
@@ -350,22 +361,20 @@ class DaktelaConnector {
   /// Log messages are cut to this length (see [_redactText]).
   static const _maxLogLength = 100000;
 
-  /// Replaces the value of every `name=value` pair in [text] whose name is sensitive (see [_isSensitiveName]). The name
-  /// is the run of characters before the `=` up to whitespace, `=`, `?`, `&`, `;`, `#`, a quote, `<` or `>` (so pairs
-  /// are found in URLs, `&amp;`, JSON, HTML and other text), and at most its last [_maxNameLength] characters. Only a
+  /// Replaces the value of every `name=value` pair in [text] whose name is sensitive (see [_isSensitivePair]). Only a
   /// sensitive pair consumes its value (see [_valueEnd]), so the value of a harmless pair (`Server=db1;Password=...`)
-  /// can't hide one that follows. Linear in the length of [text]: each `=` looks back at most [_maxNameLength]
-  /// characters, and a value is read once.
+  /// can't hide one that follows. Linear in the length of [text]: the names looked at end at different `=` and stop at
+  /// the one before, and a value is read once.
   static String _redactPairs(String text) {
     StringBuffer? out;
     var copied = 0;
     for (var equals = text.indexOf('='); equals >= 0;) {
       var next = equals + 1;
-      if (_isSensitivePair(text, equals, copied)) {
+      if (_isSensitivePair(text, equals)) {
         (out ??= StringBuffer())
           ..write(text.substring(copied, next))
           ..write(_redacted);
-        copied = next = _valueEnd(text, next, _pairValue);
+        copied = next = _valueEnd(text, next);
       }
       // An `=` inside a value that was just redacted is part of that value.
       equals = text.indexOf('=', next);
@@ -373,23 +382,28 @@ class DaktelaConnector {
     return out == null ? text : (out..write(text.substring(copied))).toString();
   }
 
-  /// Whether the `=` at [equals] belongs to a pair with a sensitive name. The name doesn't reach back before [limit].
-  static bool _isSensitivePair(String text, int equals, int limit) {
+  /// Whether the `=` at [equals] belongs to a pair with a sensitive name (see [_isSensitiveName]). The name is the run
+  /// of characters before the `=` up to whitespace, `=`, `?`, `&`, `;`, `#`, a quote, `<` or `>`, so pairs are found in
+  /// URLs, `&amp;`, JSON, HTML and other text. It can't reach into a value redacted before it: every value ends at
+  /// such a character or right after a quote.
+  static bool _isSensitivePair(String text, int equals) {
     var start = equals;
-    while (start > limit && equals - start < _maxNameLength && _nameSeparator.matchAsPrefix(text, start - 1) == null) {
+    while (start > 0 && _nameSeparator.matchAsPrefix(text, start - 1) == null) {
       start--;
     }
     return start < equals && _isSensitiveName(text.substring(start, equals));
   }
 
-  static const _maxNameLength = 128;
   static final _nameSeparator = RegExp(r'''[=&;#?\s"'<>]''');
 
   /// Whether [name] is sensitive (see [_isSensitiveKey]) once its `%XX` escapes are decoded, or the part of it after
-  /// an encoded `?` or `&` (`%3F`, `%26`; e.g. an endpoint with its own `?`, which Uri.https encodes) is.
+  /// an encoded `?` or `&` (`%3F`, `%26`; e.g. an endpoint with its own `?`, which Uri.https encodes) is, or it ends
+  /// with `c_user` after a character that can't be part of a word, as the cookie appears in text (`Cookie:c_user=`).
   static bool _isSensitiveName(String name) {
     var key = _normalizeKey(_decodeName(name));
-    if (_isSensitiveNormalized(key)) return true;
+    if (_isSensitiveNormalized(key) || name.endsWith('c_user') && (name.length == 6 || _wordCharacter.matchAsPrefix(name, name.length - 7) == null)) {
+      return true;
+    }
     // Such a part is the end of the name, and its normalized key the end of the name's (an encoded separator is
     // normalized away, and an escape can't span it). So the name contains and ends with whatever makes the part
     // sensitive, unless that is being exactly `c_user`: only then are the parts checked, shortest first.
@@ -404,20 +418,22 @@ class DaktelaConnector {
   }
 
   static final _encodedSeparator = RegExp('%3[Ff]|%26');
+  static final _wordCharacter = RegExp('[A-Za-z0-9_]');
 
   /// The end of the value that starts at [start]. A quoted value, also with quotes escaped by backslashes as in
   /// JSON-encoded text (`\"...\"`, or `\\\"...\\\"` in text encoded twice), runs to the same quote escaped by the same
   /// number of backslashes, so not to a quote that belongs to text inside it, and to the end of the text if there is
   /// no such quote. A quote that opens the value of a sensitive pair (`token="`) doesn't end it either: that pair is
-  /// inside the value (`password="a token="..."`), or the quote before it was never closed. Any other value runs as
-  /// far as [unquoted] matches, and on through a quoted value it runs into that belongs to a sensitive pair. Linear: the
-  /// backslashes counted before each quote are different ones, and a name is only looked at before a quote.
-  static int _valueEnd(String text, int start, RegExp unquoted) {
+  /// inside the value (`password="a token="..."`), or the quote before it was never closed. Any other value runs up to
+  /// `&`, whitespace, a quote, `<` or `>` (not `#`, which a cookie value can hold), and on through a quoted value it
+  /// runs into that belongs to a sensitive pair (`apikey=XYZ;password="..."`). Linear: the backslashes counted before each quote are different ones, and so
+  /// are the names looked at before them.
+  static int _valueEnd(String text, int start) {
     var quote = start;
     while (quote < text.length && text.codeUnitAt(quote) == _backslash) {
       quote++;
     }
-    if (quote < text.length && (text.codeUnitAt(quote) == _doubleQuote || text.codeUnitAt(quote) == _singleQuote)) {
+    if (quote < text.length && _isQuote(text.codeUnitAt(quote))) {
       var backslashes = quote - start;
       var quoteChar = text[quote];
       for (var close = text.indexOf(quoteChar, quote + 1); close >= 0; close = text.indexOf(quoteChar, close + 1)) {
@@ -428,51 +444,30 @@ class DaktelaConnector {
         }
         if (escapes != backslashes) continue;
         var equals = close - escapes - 1;
-        if (equals > quote && text.codeUnitAt(equals) == _equalsSign && _isSensitivePair(text, equals, quote + 1)) continue;
+        if (equals > quote && text.codeUnitAt(equals) == _equalsSign && _isSensitivePair(text, equals)) continue;
         return close + 1;
       }
       return text.length;
     }
-    var end = unquoted.matchAsPrefix(text, start)!.end;
-    // An unquoted value can run over another pair up to the quote that opens its value (`apikey=XYZ;password="..."`).
-    // If that pair is sensitive, its quoted value is read on as part of this one.
+    var end = _unquotedValue.matchAsPrefix(text, start)!.end;
     var equals = end;
     while (equals > start && text.codeUnitAt(equals - 1) == _backslash) {
       equals--;
     }
     equals--;
-    var quoted = end < text.length && (text.codeUnitAt(end) == _doubleQuote || text.codeUnitAt(end) == _singleQuote);
-    if (quoted && equals >= start && text.codeUnitAt(equals) == _equalsSign && _isSensitivePair(text, equals, start)) {
-      return _valueEnd(text, equals + 1, unquoted);
+    if (end < text.length && _isQuote(text.codeUnitAt(end)) && equals >= start && text.codeUnitAt(equals) == _equalsSign && _isSensitivePair(text, equals)) {
+      return _valueEnd(text, equals + 1);
     }
     return end;
   }
+
+  static bool _isQuote(int codeUnit) => codeUnit == _doubleQuote || codeUnit == _singleQuote;
 
   static const _backslash = 0x5C;
   static const _equalsSign = 0x3D;
   static const _doubleQuote = 0x22;
   static const _singleQuote = 0x27;
-
-  /// An unquoted value of a sensitive pair: up to `&`, `#`, whitespace, a quote, `<` or `>`.
-  static final _pairValue = RegExp(r'''[^&#\s"'<>]*''');
-
-  /// Replaces the values of `c_user=` and `c_refresh_token=` (see [_valueEnd]; unquoted up to `;`, `,`, whitespace, a
-  /// quote, `<`, `>` or `&`).
-  static String _redactTokenCookies(String text) {
-    StringBuffer? out;
-    var copied = 0;
-    for (var match in _tokenCookieName.allMatches(text)) {
-      if (match.start < copied) continue;
-      (out ??= StringBuffer())
-        ..write(text.substring(copied, match.end))
-        ..write(_redacted);
-      copied = _valueEnd(text, match.end, _cookieValue);
-    }
-    return out == null ? text : (out..write(text.substring(copied))).toString();
-  }
-
-  static final _tokenCookieName = RegExp(r'\b(?:c_user|c_refresh_token)=');
-  static final _cookieValue = RegExp(r'''[^;,\s"'<>&]*''');
+  static final _unquotedValue = RegExp(r'''[^&\s"'<>]*''');
 
   /// Decodes `%XX` escapes byte by byte. It never throws and never gives up on the whole name: a sensitive name stays
   /// recognizable around a malformed escape (`bad%`) or one that isn't UTF-8 (`pass%E9`).

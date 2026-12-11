@@ -48,6 +48,28 @@ void main() {
     }
   });
 
+  test('a redirect that is not followed is logged with its Location, without the token', () async {
+    serve((request) => redirectTo('https://attacker.test/collect?accessToken=$_token&password=pw-1'), authType: DaktelaAuthType.queryParam);
+    var logs = <String>[];
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await expectLater(connector.get('users.json'), throwsStatus(302));
+    await expectLater(connector.delete('users/u1.json'), throwsStatus(302));
+    expect(logs, contains('Redirect not followed (another origin): 302 https://attacker.test/collect?accessToken=***&password=***'));
+    expect(logs, contains(startsWith('Redirect not followed (only a GET is redirected): 302 ')));
+    expect(logs.join('\n'), isNot(contains(_token)));
+  });
+
+  test('the token the request was sent with is redacted from that log line after the app switched to another token', () async {
+    var logs = <String>[];
+    serve((request) {
+      connector.config = connector.config.copyWith(accessToken: 'the-next-token-456');
+      return redirectTo('https://attacker.test/collect/$_token');
+    });
+    connector.config = connector.config.copyWith(logger: DaktelaLogger(callback: (message, {error, stackTrace}) => logs.add(message)));
+    await expectLater(connector.get('users.json'), throwsStatus(302));
+    expect(logs, contains('Redirect not followed (another origin): 302 https://attacker.test/collect/***'));
+  });
+
   test('nor to another port, scheme or host of the same name', () async {
     for (var location in [
       'https://example.test:8443/api/v6/users.json',
