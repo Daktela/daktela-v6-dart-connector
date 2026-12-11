@@ -125,6 +125,9 @@ void main() {
   test('a token echoed in text, such as an HTML error page or an error message, is redacted', () async {
     configure(authType: DaktelaAuthType.queryParam, body: '<html>Bad gateway for /api/v6/users.json?accessToken=$_token</html>', status: 502);
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    // Checked before configure() below clears the logs.
+    expect(allLogs(), contains('Bad gateway'));
+    expect(allLogs(), isNot(contains(_token)));
     configure(body: '{"error": ["Token $_token is not valid here"]}', status: 400);
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
     expect(allLogs(), isNot(contains(_token)));
@@ -250,6 +253,172 @@ void main() {
     configure(body: '{"error": ["see /x?pass%77ord=pw-enc"]}', status: 400);
     await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
     expect(allLogs(), isNot(contains('pw-enc')));
+  });
+
+  test('a sensitive pair percent-encoded inside another value is redacted, also when encoded more than once', () async {
+    configure(
+      body: jsonEncode({
+        'error': [
+          'login at /login?next=%2Fhome%3Fpassword%3Denc-1%26take%3D5 failed',
+          'next=%2fx%3ftoken%3denc-2',
+          'next=%252Fx%253Fpassword%253Denc-3%2526take%253D5',
+          'header=lang%3Dcs%3B%20c_user%3Denc-4',
+          'next=x%2Fc_user%3Denc-5',
+          'q=%3Fpassword%3D%22enc%20six%22%26a%3Dkept-1',
+          // The name after a closed encoded quote starts after it, and a sensitive one is redacted too.
+          'q=%3Fpassword%3D%22enc-8%22b%3Dkept-5',
+          'q=%3Fpassword%3D%22enc-9%22token%3D%22enc%20ten%22',
+          'next=%2Fhome%3Fs%3Dkept-2',
+          'next=a%3Dpassword%26b%3Dkept-3',
+          'reset password: next=a%3Dkept-6',
+          '<a href="%3Fapikey%3Denc-7">kept-4</a>',
+        ],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['enc-1', 'enc-2', 'enc-3', 'enc-4', 'enc-5', 'six', 'enc-7', 'enc-8', 'enc-9', 'ten']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    // The value ends where it ends encoded, so the rest is kept: the other pairs, and what follows the value.
+    expect(allLogs(), contains('login at /login?next=%2Fhome%3Fpassword%3D***%26take%3D5 failed'));
+    expect(allLogs(), contains('next=%252Fx%253Fpassword%253D***%2526take%253D5'));
+    expect(allLogs(), contains('q=%3Fpassword%3D***%26a%3Dkept-1'));
+    // A harmless encoded pair is kept, and so is a sensitive word that is a value, not a name.
+    for (var kept in ['kept-2', 'next=a%3Dpassword%26b%3Dkept-3', 'kept-4', 'b%3Dkept-5', 'kept-6']) {
+      expect(allLogs(), contains(kept), reason: kept);
+    }
+  });
+
+  test('an encoded value runs past a space, & or quote encoded deeper than its =, which is part of it', () async {
+    configure(
+      body: jsonEncode({
+        'error': [
+          'next=%2Fx%3Fpassword%3Dmy%2520deep-1',
+          'next=%2Fx%3Fpassword%3Dp%2526deep-2',
+          'next=%2Fx%3Fpassword%3Dp%2522deep-3%26kept-1',
+          // A shallower one still ends it.
+          'next=%252Fx%253Fpassword%253Denc%26kept-2',
+          // A name encoded twice, fully decoded.
+          'next=x%252Fc_user%253Ddeep-4',
+          'next=Cookie%253Ac_user%253Ddeep-5',
+          // An encoded quote after an encoded backslash doesn't close the quoted part, so the space after it doesn't end
+          // the value; after two backslashes it does.
+          'q=%3Fpassword%3D%22a%5C%22%20deep-6%22%26kept-3',
+          'q=%3Fpassword%3D%22a%5C%5C%22%20kept-4',
+          // A quote encoded deeper than the = doesn't open a quoted part: it is part of the value, which a space encoded
+          // as deep as the = ends.
+          'next=%2Fx%3Fpassword%3D%2522a%2522deep-7%26kept-5',
+          'next=%2Fx%3Fpassword%3D%2522deep-8%20kept-6%2522',
+        ],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['deep-1', 'deep-2', 'deep-3', 'deep-4', 'deep-5', 'deep-6', 'deep-7', 'deep-8']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('password%3D***%26kept-1'));
+    expect(allLogs(), contains('password%253D***%26kept-2'));
+    expect(allLogs(), contains('password%3D***%26kept-3'));
+    expect(allLogs(), contains('password%3D***%20kept-4'));
+    expect(allLogs(), contains('password%3D***%26kept-5'));
+    expect(allLogs(), contains('password%3D***%20kept-6%2522'));
+  });
+
+  test('an encoded value that opens with a quote as is, or holds an apostrophe, is redacted whole; it ends where it should', () async {
+    configure(
+      body: jsonEncode({
+        'error': [
+          // Uri.encodeComponent, like JavaScript's encodeURIComponent, leaves ' as is.
+          'next=${Uri.encodeComponent("/x?password='raw-1 b'&k=1")}',
+          'next=%2Fx%3Fpassword%3D\'raw-2\'',
+          'next=%2Fx%3Fpassword%3Dit\'s-raw-3%26kept-a',
+          'next=%2Fx%3Fpassword%3Dit%27s-raw-4%26kept-b',
+          // Where a value ends.
+          'p%3Fpassword%3Dx%20kept-c', 'p%3Fpassword%3Dx%09kept-d', 'p%3Fpassword%3Dx%3Ckept-e', 'p%3Fpassword%3Dx%3Ekept-f', 'p%3Fpassword%3Dx<kept-g', 'p%3Fpassword%3Dx"kept-h',
+          // Where a name starts: a sensitive word before an encoded separator isn't part of the next name.
+          'password%3Fb%3Dkept-i', 'password%3Bb%3Dkept-j', 'password%23b%3Dkept-k', 'password%22b%3Dkept-l', 'password%27b%3Dkept-m',
+        ],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['raw-1', 'raw-2', 'raw-3', 'raw-4']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    for (var kept in [
+      'next=%2Fx%3Fpassword%3D***%26k%3D1',
+      'next=%2Fx%3Fpassword%3D***%26kept-a',
+      'next=%2Fx%3Fpassword%3D***%26kept-b',
+      'p%3Fpassword%3D***%20kept-c',
+      'p%3Fpassword%3D***%09kept-d',
+      'p%3Fpassword%3D***%3Ckept-e',
+      'p%3Fpassword%3D***%3Ekept-f',
+      'p%3Fpassword%3D***<kept-g',
+      'p%3Fpassword%3D***"kept-h',
+      'password%3Fb%3Dkept-i',
+      'password%3Bb%3Dkept-j',
+      'password%23b%3Dkept-k',
+      'password%22b%3Dkept-l',
+      'password%27b%3Dkept-m',
+    ]) {
+      expect(allLogs(), contains(kept), reason: kept);
+    }
+  });
+
+  test('a password with & and spaces in a URL passed as a query parameter is not logged, on any line', () async {
+    configure();
+    await connector.get('users.json', queryParameters: {'next': '/login?user=a&password=${Uri.encodeQueryComponent('p&ss w0rd X')}'});
+    for (var part in ['p&ss', '%2526ss', 'w0rd']) {
+      expect(allLogs(), isNot(contains(part)), reason: part);
+    }
+    expect(logs, contains('->  200 https://example.test/api/v6/users.json?next=%2Flogin%3Fuser%3Da%26password%3D***'));
+  });
+
+  test('a value that opens with a quote, as is, JSON-escaped or encoded, is redacted up to its closing quote', () async {
+    configure();
+    // Uri.https encodes ' as %27, at the depth of the =, and the & inside the quotes as %26; the query map is logged
+    // decoded.
+    await connector.get('users.json', queryParameters: {'next': "/login?password='lq-1&lq-1b'&take=5"});
+    // In JSON-encoded text the quote is escaped (\").
+    await connector.post('notes.json', payload: {'next': '%2Fx%3Fpassword%3D"lq-2 b"%26kept-1'});
+    // Checked before configure() below clears the logs.
+    for (var secret in ['lq-1', 'lq-2']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('password%3D***%26take%3D5'));
+    expect(allLogs(), contains('password=***&take=5'));
+    expect(allLogs(), contains('password%3D***%26kept-1'));
+    configure(
+        body: jsonEncode({
+          'error': ["next=%2Fx%3Fpassword%3D'lq-3 b'%26kept-2"]
+        }),
+        status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    expect(allLogs(), isNot(contains('lq-3')));
+    expect(allLogs(), contains('password%3D***%26kept-2'));
+  });
+
+  test('a message that ends inside an encoded pair is logged', () async {
+    configure();
+    for (var url in [
+      'https://example.test/x?next=%3Fpassword%3D',
+      'https://example.test/x?next=%3Fpassword%253D',
+      'https://example.test/x?next=%3Fpassword%3D%22',
+      'https://example.test/x?next=%3Fpassword%3D%2',
+      // Only lowercase escapes in the whole message.
+      'https://example.test/x?next=%3fpassword%3denc-9',
+    ]) {
+      connector.logResponse(200, url, null);
+    }
+    expect(logs.where((message) => message.startsWith('->  200')), [
+      '->  200 https://example.test/x?next=%3Fpassword%3D***',
+      '->  200 https://example.test/x?next=%3Fpassword%253D***',
+      '->  200 https://example.test/x?next=%3Fpassword%3D***',
+      '->  200 https://example.test/x?next=%3Fpassword%3D***',
+      '->  200 https://example.test/x?next=%3fpassword%3d***',
+    ]);
   });
 
   test('passwd keys and other sensitive headers (e.g. Authorization) are redacted', () async {
@@ -495,6 +664,11 @@ void main() {
       fill('xc${'%26' * 40}user=', 1000000),
       'password=${'\\' * 64}"${fill('x${'\\' * 63}"', 1000000)}',
       fill('c_user="', 1000000),
+      // Encoded pairs: many sensitive ones, long escape chains, an encoded quote that is never closed, long names.
+      fill('password%3Dx%26', 1000000),
+      fill('%${'25' * 60}3D', 1000000),
+      fill('x%2Fc_user%3D%2522', 1000000),
+      fill('${'%2F' * 40}%3D', 1000000),
     ];
     var stopwatch = Stopwatch()..start();
     for (var text in hostile) {
@@ -502,7 +676,9 @@ void main() {
       await connector.post('notes.json', payload: {'text': text});
     }
     expect(stopwatch.elapsed, lessThan(const Duration(seconds: 3)));
-    expect(logs.map((message) => message.length), everyElement(lessThan(100000 + 40)));
+    // Cut to 100,000 characters before the pair passes. *** can be longer than the value it replaces, by at most 3
+    // characters per pair of at least 5 (pwd=&), so a message stays under 1.6 times that.
+    expect(logs.map((message) => message.length), everyElement(lessThan(160000 + 40)));
   }, timeout: const Timeout(Duration(seconds: 60)));
 }
 

@@ -1,3 +1,12 @@
+# 1.3.1
+
+Fixed:
+- Security: log redaction covers a sensitive `name=value` pair that is itself percent-encoded inside another value, such as a URL passed in a query parameter (`next=%2Fhome%3Fpassword%3D...`), also with lowercase escapes or when encoded more than once (`%253D`). Its value is replaced with `***` up to an `&`, whitespace, `<` or `>`, as is or encoded no deeper than its `=`, or a `"` as is. So a value that holds such a character encoded deeper (`p%2526ss`), quotes, or an apostrophe, which `Uri.encodeComponent` leaves as is, is redacted whole. A value that opens with a quote, as is or encoded as deep as its `=`, is replaced up to its closing quote. Before, it was redacted only if it was a token the connector knows.
+
+  Not covered: a sensitive key in JSON that is itself text, e.g. a string value holding `jsonEncode({'password': ...})`, or JSON in an error page. Only `name=value` pairs are found in text, so such a value is only redacted if it is a token the connector knows. This applies to all earlier versions too.
+
+  Also not covered: text after the closing quote of a value that opens with a quote. For example `password='ab'cd` logs `cd`, in a plain pair as in earlier versions, and in an encoded one.
+
 # 1.3.0
 
 1.2.1 should have been a minor version: it raised the minimum Dart SDK to 3.4 (through http 1.3.0), and it changed how redirects and custom clients behave. 1.3.0 releases it as one, and 1.2.1 is retracted on pub.dev. Everything in the 1.2.1 entry below is part of 1.3.0: when you upgrade from 1.2.0, read both.

@@ -69,9 +69,8 @@ void main() {
           onRequestTimeout: observer == 'none' ? null : fail,
         ),
       );
-      await expectLater(connector.get('contacts.json'), throwsA(isA<DaktelaException>()
-          .having((error) => error.statusCode, 'statusCode', 0)
-          .having((error) => error.message, 'message', 'Request expired')));
+      await expectLater(
+          connector.get('contacts.json'), throwsA(isA<DaktelaException>().having((error) => error.statusCode, 'statusCode', 0).having((error) => error.message, 'message', 'Request expired')));
       expect(timeoutErrors.single, isA<TimeoutException>());
     }
     await Future<void>.value();
