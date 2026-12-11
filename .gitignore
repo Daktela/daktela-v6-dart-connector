@@ -6,3 +6,5 @@ pubspec.lock
 .history
 .dart_tool
 doc
+backlog/
+CLAUDE.local.md
