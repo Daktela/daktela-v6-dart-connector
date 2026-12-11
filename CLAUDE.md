@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 dart pub get
 dart analyze                                   # lint rules live in analysis_options.yaml
-dart format --line-length 200 lib test example  # CI checks this formatting
+dart format --line-length 200 lib test example  # CI checks this formatting; run it after dart pub get
 dart test test/unit                            # offline unit tests (use these by default)
 dart test test/unit/transport_test.dart        # single file
 dart test test/unit/auth_type_test.dart -N 'default effectiveAuthType is header'   # single test by name

@@ -344,6 +344,9 @@ class DaktelaConnector {
   ///   e.g. a URL with `%3Fpassword%3D` passed in another URL's query.
   /// A text longer than [maxLength] is cut to it after the token values are replaced, so the cut can't leave the start
   /// of a token readable, and before the pair passes, which take longer per character.
+  /// Not covered: a sensitive key in JSON that is itself text, e.g. a string value holding `jsonEncode(...)` or JSON in an
+  /// error page (`"password":"..."`): only `name=value` pairs are found in text. Its value is only redacted if it is a
+  /// token the connector knows.
   String _redactText(String text, Iterable<String> secrets, {int? maxLength}) {
     var forms = <String>{};
     for (var secret in [..._currentTokens, ...secrets]) {
@@ -437,29 +440,10 @@ class DaktelaConnector {
   /// no such quote. A quote that opens the value of a sensitive pair (`token="`) doesn't end it either: that pair is
   /// inside the value (`password="a token="..."`), or the quote before it was never closed. Any other value runs up to
   /// `&`, whitespace, a quote, `<` or `>` (not `#`, which a cookie value can hold), and on through a quoted value it
-  /// runs into that belongs to a sensitive pair (`apikey=XYZ;password="..."`). Linear: the backslashes counted before each quote are different ones, and so
-  /// are the names looked at before them.
+  /// runs into that belongs to a sensitive pair (`apikey=XYZ;password="..."`).
   static int _valueEnd(String text, int start) {
-    var quote = start;
-    while (quote < text.length && text.codeUnitAt(quote) == _backslash) {
-      quote++;
-    }
-    if (quote < text.length && _isQuote(text.codeUnitAt(quote))) {
-      var backslashes = quote - start;
-      var quoteChar = text[quote];
-      for (var close = text.indexOf(quoteChar, quote + 1); close >= 0; close = text.indexOf(quoteChar, close + 1)) {
-        // Stops at the opening quote at the latest.
-        var escapes = 0;
-        while (escapes <= backslashes && text.codeUnitAt(close - 1 - escapes) == _backslash) {
-          escapes++;
-        }
-        if (escapes != backslashes) continue;
-        var equals = close - escapes - 1;
-        if (equals > quote && text.codeUnitAt(equals) == _equalsSign && _isSensitivePair(text, equals)) continue;
-        return close + 1;
-      }
-      return text.length;
-    }
+    var quote = _openingQuote(text, start);
+    if (quote != null) return _quotedValueEnd(text, start, quote);
     var end = _unquotedValue.matchAsPrefix(text, start)!.end;
     var equals = end;
     while (equals > start && text.codeUnitAt(equals - 1) == _backslash) {
@@ -472,13 +456,40 @@ class DaktelaConnector {
     return end;
   }
 
+  /// Where the quote that opens a value starting at [start] is, after any backslashes, or null if it doesn't open with one.
+  static int? _openingQuote(String text, int start) {
+    var quote = start;
+    while (quote < text.length && text.codeUnitAt(quote) == _backslash) {
+      quote++;
+    }
+    return quote < text.length && _isQuote(text.codeUnitAt(quote)) ? quote : null;
+  }
+
+  /// The end of a value that starts at [start] with the quote at [quote] (see [_valueEnd]). Linear: the backslashes
+  /// counted before each quote are different ones, and so are the names looked at before them.
+  static int _quotedValueEnd(String text, int start, int quote) {
+    var backslashes = quote - start;
+    var quoteChar = text[quote];
+    for (var close = text.indexOf(quoteChar, quote + 1); close >= 0; close = text.indexOf(quoteChar, close + 1)) {
+      // Stops at the opening quote at the latest.
+      var escapes = 0;
+      while (escapes <= backslashes && text.codeUnitAt(close - 1 - escapes) == _backslash) {
+        escapes++;
+      }
+      if (escapes != backslashes) continue;
+      var equals = close - escapes - 1;
+      if (equals > quote && text.codeUnitAt(equals) == _equalsSign && _isSensitivePair(text, equals)) continue;
+      return close + 1;
+    }
+    return text.length;
+  }
+
   /// Replaces the value of every pair that is itself percent-encoded and has a sensitive name, such as a URL passed in
   /// another URL's query (`next=%2Fx%3Fpassword%3D...`), also when it is encoded more than once (`%253D`). Runs after
   /// [_redactPairs] and only adds `***`, so nothing that pass redacted can show again. The name is the run of
   /// characters before the encoded `=` up to a character [_isSensitivePair] stops at, as is or encoded, and is checked
-  /// by [_isSensitiveName] as is and once more decoded (`%2Fc_user`). The value runs up to `&`, whitespace, a quote,
-  /// `<` or `>`, as is or encoded; one that opens with an encoded quote runs to the same encoded quote, or to the end of
-  /// the text. Linear: one scan forward, in which the names are the runs between separators and each value is read once.
+  /// by [_isSensitiveName] as is and fully decoded (`%252Fc_user`). For the value, see [_encodedValueEnd]. Linear: one
+  /// scan forward, in which the names are the runs between separators and each value is read once.
   static String _redactEncodedPairs(String text) {
     if (!text.contains('%') || !text.contains(_encodedEquals)) return text;
     StringBuffer? out;
@@ -493,7 +504,7 @@ class DaktelaConnector {
       }
       var code = _encodedCode(escape);
       if (code == _equalsSign && _isSensitiveEncodedName(text.substring(nameStart, i))) {
-        var end = _encodedValueEnd(text, escape.end);
+        var end = _encodedValueEnd(text, escape.end, escape[0]!.length);
         (out ??= StringBuffer())
           ..write(text.substring(copied, escape.end))
           ..write(_redacted);
@@ -506,26 +517,49 @@ class DaktelaConnector {
     return out == null ? text : (out..write(text.substring(copied))).toString();
   }
 
-  static bool _isSensitiveEncodedName(String name) => name.isNotEmpty && (_isSensitiveName(name) || _isSensitiveName(_decodeName(name)));
+  static bool _isSensitiveEncodedName(String name) => _isSensitiveName(name) || _isSensitiveName(_decodeFully(name));
 
-  /// The end of the value of an encoded pair that starts at [start] (see [_redactEncodedPairs]).
-  static int _encodedValueEnd(String text, int start) {
+  /// Decodes every escape, however often it is encoded (`%252F` is `/`).
+  static String _decodeFully(String name) => name.replaceAllMapped(_encodedCharacter, (escape) => String.fromCharCode(_encodedCode(escape)));
+
+  /// The end of the value of an encoded pair (see [_redactEncodedPairs]) that starts at [start]. [depth] is the length
+  /// of the pair's encoded `=` (`%3D`, `%253D`, ...). A value that opens with a quote as is runs as in [_valueEnd]: a
+  /// quote is often left as is (`Uri.encodeComponent` and JavaScript's `encodeURIComponent` don't encode `'`). One that
+  /// opens with a quote encoded as deep as the `=` runs to the same encoded quote, not one after an odd number of
+  /// backslashes encoded as deep (`%5C%22`), or to the end of the text. Any other value runs up to `&`, whitespace, `<`
+  /// or `>`, as is or encoded no deeper than the `=`, or a `"` as is: one encoded deeper is part of the value
+  /// (`%3Dp%2520w` is the value `p%20w`), and so is a `'` or an encoded quote (`it's`, `it%27s`).
+  static int _encodedValueEnd(String text, int start, int depth) {
+    var rawQuote = _openingQuote(text, start);
+    if (rawQuote != null) return _quotedValueEnd(text, start, rawQuote);
     var opening = _encodedCharacterAt(text, start);
-    var quote = opening != null && _isQuote(_encodedCode(opening)) ? opening[0]!.toUpperCase() : null;
+    var quote = opening != null && opening[0]!.length == depth && _isQuote(_encodedCode(opening)) ? opening[0] : null;
     for (var i = quote == null ? start : opening!.end; i < text.length;) {
       var escape = _encodedCharacterAt(text, i);
       if (escape == null) {
-        if (quote == null && _valueTerminator.matchAsPrefix(text, i) != null) return i;
+        if (quote == null && _encodedValueTerminator.matchAsPrefix(text, i) != null) return i;
         i++;
-      } else if (quote == null && _encodedValueTerminators.contains(_encodedCode(escape))) {
+      } else if (quote == null && escape[0]!.length <= depth && _encodedValueTerminators.contains(_encodedCode(escape))) {
         return i;
-      } else if (quote != null && escape[0]!.toUpperCase() == quote) {
+      } else if (quote != null && escape[0] == quote && !_isEscapedQuote(text, i, depth)) {
         return escape.end;
       } else {
         i = escape.end;
       }
     }
     return text.length;
+  }
+
+  /// Whether the encoded quote at [index] follows an odd number of backslashes encoded as deep ([depth], see
+  /// [_encodedValueEnd]). Linear: the backslashes counted before each quote are different ones.
+  static bool _isEscapedQuote(String text, int index, int depth) {
+    var backslashes = 0;
+    for (var start = index - depth; start >= 0; start -= depth) {
+      var escape = _encodedCharacterAt(text, start);
+      if (escape == null || escape.end != start + depth || _encodedCode(escape) != _backslash) break;
+      backslashes++;
+    }
+    return backslashes.isOdd;
   }
 
   /// A `%XX` escape at [index], also one encoded again (`%25XX`, `%2525XX`, ...).
@@ -536,12 +570,12 @@ class DaktelaConnector {
 
   static final _encodedCharacter = RegExp('%(?:25)*([0-9A-Fa-f]{2})');
   static final _encodedEquals = RegExp('%(?:25)*3[Dd]');
-  static final _valueTerminator = RegExp(r'''[&\s"'<>]''');
+  static final _encodedValueTerminator = RegExp(r'[&\s"<>]');
   static const _percentSign = 0x25;
-  static const _encodedValueTerminators = {0x26, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x22, 0x27, 0x3C, 0x3E};
+  static const _encodedValueTerminators = {0x26, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0x3C, 0x3E};
 
-  /// [_encodedValueTerminators], and the other characters a name stops at: `=`, `;`, `#` and `?`.
-  static const _encodedNameSeparators = {..._encodedValueTerminators, 0x3D, 0x3B, 0x23, 0x3F};
+  /// [_encodedValueTerminators], and the other characters a name stops at: quotes, `=`, `;`, `#` and `?`.
+  static const _encodedNameSeparators = {..._encodedValueTerminators, 0x22, 0x27, 0x3D, 0x3B, 0x23, 0x3F};
 
   static bool _isQuote(int codeUnit) => codeUnit == _doubleQuote || codeUnit == _singleQuote;
 

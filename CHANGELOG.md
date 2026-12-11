@@ -1,7 +1,9 @@
 # 1.3.1
 
 Fixed:
-- Security: log redaction covers a sensitive `name=value` pair that is itself percent-encoded inside another value, such as a URL passed in a query parameter (`next=%2Fhome%3Fpassword%3D...`), also with lowercase escapes or when encoded more than once (`%253D`). Its value is replaced with `***`, up to where it ends encoded (e.g. `%26`). Before, it was redacted only if it was a token the connector knows. This was the last case listed as not covered.
+- Security: log redaction covers a sensitive `name=value` pair that is itself percent-encoded inside another value, such as a URL passed in a query parameter (`next=%2Fhome%3Fpassword%3D...`), also with lowercase escapes or when encoded more than once (`%253D`). Its value is replaced with `***` up to an `&`, a space, `<` or `>` encoded as deep as its `=`, so a value that holds such a character encoded deeper (`p%2526ss`), a quote, or an apostrophe left as is by `Uri.encodeComponent` is redacted whole. Before, it was redacted only if it was a token the connector knows.
+
+  Not covered: a sensitive key in JSON that is itself text, e.g. a string value holding `jsonEncode({'password': ...})`, or JSON in an error page. Only `name=value` pairs are found in text, so such a value is only redacted if it is a token the connector knows. This applies to all earlier versions too.
 
 # 1.3.0
 

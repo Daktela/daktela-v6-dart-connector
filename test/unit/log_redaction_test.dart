@@ -286,6 +286,88 @@ void main() {
     }
   });
 
+  test('an encoded value runs past a space, & or quote encoded deeper than its =, which is part of it', () async {
+    configure(
+      body: jsonEncode({
+        'error': [
+          'next=%2Fx%3Fpassword%3Dmy%2520deep-1',
+          'next=%2Fx%3Fpassword%3Dp%2526deep-2',
+          'next=%2Fx%3Fpassword%3Dp%2522deep-3%26kept-1',
+          // A shallower one still ends it.
+          'next=%252Fx%253Fpassword%253Denc%26kept-2',
+          // A name encoded twice, fully decoded.
+          'next=x%252Fc_user%253Ddeep-4',
+          'next=Cookie%253Ac_user%253Ddeep-5',
+          // An encoded quote after an encoded backslash doesn't close the value; after two it does.
+          'q=%3Fpassword%3D%22a%5C%22deep-6%22%26kept-3',
+          'q=%3Fpassword%3D%22a%5C%5C%22kept-4',
+          // A quote encoded deeper than the = doesn't open a quoted value: it is part of the value.
+          'next=%2Fx%3Fpassword%3D%2522a%2522deep-7%26kept-5',
+        ],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['deep-1', 'deep-2', 'deep-3', 'deep-4', 'deep-5', 'deep-6', 'deep-7']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    expect(allLogs(), contains('password%3D***%26kept-1'));
+    expect(allLogs(), contains('password%253D***%26kept-2'));
+    expect(allLogs(), contains('password%3D***%26kept-3'));
+    expect(allLogs(), contains('password%3D***kept-4'));
+    expect(allLogs(), contains('password%3D***%26kept-5'));
+  });
+
+  test('an encoded value that opens with a quote as is, or holds an apostrophe, is redacted whole; it ends where it should', () async {
+    configure(
+      body: jsonEncode({
+        'error': [
+          // Uri.encodeComponent, like JavaScript's encodeURIComponent, leaves ' as is.
+          'next=${Uri.encodeComponent("/x?password='raw-1 b'&k=1")}',
+          'next=%2Fx%3Fpassword%3D\'raw-2\'',
+          'next=%2Fx%3Fpassword%3Dit\'s-raw-3%26kept-a',
+          'next=%2Fx%3Fpassword%3Dit%27s-raw-4%26kept-b',
+          // Where a value ends.
+          'p%3Fpassword%3Dx%20kept-c', 'p%3Fpassword%3Dx%09kept-d', 'p%3Fpassword%3Dx%3Ckept-e', 'p%3Fpassword%3Dx%3Ekept-f', 'p%3Fpassword%3Dx<kept-g', 'p%3Fpassword%3Dx"kept-h',
+          // Where a name starts: a sensitive word before an encoded separator isn't part of the next name.
+          'password%3Fb%3Dkept-i', 'password%3Bb%3Dkept-j', 'password%23b%3Dkept-k', 'password%22b%3Dkept-l', 'password%27b%3Dkept-m',
+        ],
+      }),
+      status: 400,
+    );
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    for (var secret in ['raw-1', 'raw-2', 'raw-3', 'raw-4']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    for (var kept in [
+      'next=%2Fx%3Fpassword%3D***%26k%3D1',
+      'next=%2Fx%3Fpassword%3D***%26kept-a',
+      'next=%2Fx%3Fpassword%3D***%26kept-b',
+      'p%3Fpassword%3D***%20kept-c',
+      'p%3Fpassword%3D***%09kept-d',
+      'p%3Fpassword%3D***%3Ckept-e',
+      'p%3Fpassword%3D***%3Ekept-f',
+      'p%3Fpassword%3D***<kept-g',
+      'p%3Fpassword%3D***"kept-h',
+      'password%3Fb%3Dkept-i',
+      'password%3Bb%3Dkept-j',
+      'password%23b%3Dkept-k',
+      'password%22b%3Dkept-l',
+      'password%27b%3Dkept-m',
+    ]) {
+      expect(allLogs(), contains(kept), reason: kept);
+    }
+  });
+
+  test('a password with & and spaces in a URL passed as a query parameter is not logged, on any line', () async {
+    configure();
+    await connector.get('users.json', queryParameters: {'next': '/login?user=a&password=${Uri.encodeQueryComponent('p&ss w0rd X')}'});
+    for (var part in ['p&ss', '%2526ss', 'w0rd']) {
+      expect(allLogs(), isNot(contains(part)), reason: part);
+    }
+    expect(logs, contains('->  200 https://example.test/api/v6/users.json?next=%2Flogin%3Fuser%3Da%26password%3D***'));
+  });
+
   test('a message that ends inside an encoded pair is logged', () async {
     configure();
     for (var url in [
