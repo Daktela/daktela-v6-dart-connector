@@ -430,6 +430,20 @@ void main() {
     expect(allLogs(), contains('->  Response: {error: [password=*** next=2, password=*** tail-3]}'));
   });
 
+  test('an unquoted value that runs into the quoted value of another sensitive pair takes that value too', () async {
+    configure(body: '{"error": ["apikey=XYZ;password=\\"run-into-1\\" kept-1", "${'p' * 130}token=abc;password=\\"run-into-2\\" kept-2", "token=abc;x=\\"kept-3\\""]}', status: 400);
+    await expectLater(connector.get('users.json'), throwsA(isA<DaktelaException>()));
+    // The same text in a payload is logged JSON-encoded, with escaped quotes. (The mock answers this with 400 too.)
+    await expectLater(connector.post('notes.json', payload: {'note': 'apikey=XYZ;password="run-into-3" kept-4'}), throwsA(isA<DaktelaException>()));
+    for (var secret in ['run-into-1', 'run-into-2', 'run-into-3']) {
+      expect(allLogs(), isNot(contains(secret)), reason: secret);
+    }
+    // The quoted value of a harmless pair is kept.
+    for (var kept in ['kept-1', 'kept-2', 'kept-3', 'kept-4']) {
+      expect(allLogs(), contains(kept), reason: kept);
+    }
+  });
+
   test('a long message is cut, after token values are replaced, so no part of a token is left', () async {
     configure();
     const prefix = '->  Response: ';

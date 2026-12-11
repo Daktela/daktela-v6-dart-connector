@@ -1,17 +1,19 @@
 # 1.2.1
 
 Fixed:
-- Security: the access token is no longer sent to another host when the server answers with a redirect. dart:io followed the redirects of GET requests, and POST requests answered with 303, to any host, and kept the `X-AUTH-TOKEN` header there; it only drops headers such as `Authorization` and `Cookie` for another origin. A browser does the same if the other host allows the header. The connector now tells the client not to follow redirects, and follows the redirect of a GET request itself, only within the same origin (scheme, host and port) and at most 5 times.
+- Security: the access token is no longer sent to another host when the server answers with a redirect. dart:io followed the redirects of GET requests, and POST requests answered with 303, to any host, and kept the `X-AUTH-TOKEN` header there; it only drops headers such as `Authorization` and `Cookie` for another origin. A browser does the same if the other host allows the header. The connector now tells the client not to follow redirects, and follows the redirect of a GET request itself, only within the same origin (scheme, host and port) and at most 5 times. A custom `httpClient` must honour `BaseRequest.followRedirects` for this; the http package's own clients do.
 - An API `error` object nested very deeply no longer overflows the stack (`StackOverflowError`) while its message is read. Levels deeper than 32 are left out of the message, and the request throws `DaktelaException` with the response's status code as usual.
-- Security: log redaction covers the cases 1.2.0 listed as not covered, except one:
+- Security: log redaction covers more cases:
   - a sensitive name after a long run of text without separators: the last 128 characters before the `=` count;
-  - quoted values: a value runs to the quote escaped by the same number of backslashes as the one that opened it, so text that is JSON-encoded twice, or mixes escaped and unescaped quotes, is covered too. A quote that opens the value of another sensitive pair doesn't end the value before it (`password="a token="..."`).
+  - quoted values: a value runs to the quote escaped by the same number of backslashes as the one that opened it, so text that is JSON-encoded twice, or mixes escaped and unescaped quotes, is covered too. A quote that opens the value of another sensitive pair doesn't end the value before it (`password="a token="..."`);
+  - an unquoted value that runs on into another sensitive pair takes that pair's quoted value too (`apikey=XYZ;password="..."`). In 1.2.0 the quoted value was logged.
 
-  Still not covered: a pair that is itself percent-encoded inside another value. Its value is only caught when it is a token the connector knows.
+  Of the cases 1.2.0 listed as not covered, one remains: a pair that is itself percent-encoded inside another value. Its value is only caught when it is a token the connector knows.
 - Logging a long message no longer blocks the app noticeably. Log messages longer than 100,000 characters are cut, after token values are replaced, and end with `... (N more characters)`. In 1.2.0, redacting 1 MB of hostile text took about 2 seconds, and a 6.6 MB payload (e.g. a base64 attachment) was logged in full in about 0.2 seconds. Each now takes a few tens of milliseconds.
 
 Changed:
 - **Redirects:** a redirect that the connector doesn't follow throws `DaktelaException` with the redirect's status code (e.g. 302): one to another origin, one of a POST, PUT or DELETE request, a sixth one in a row, or one without a valid `Location`. Before, dart:io followed the GET redirects to any host and the POST 303 redirects. In a browser the connector can't see where a redirect leads, so there every redirect now throws `DaktelaConnectionException`. Configure the URL the API answers on directly.
+- **Dependency:** `http` 1.3.0 or newer is required, and with it Dart 3.4 or newer. Older versions of the http package ignore `followRedirects` in the browser, where the token could still follow a redirect to another host. Apps on an older Dart SDK keep resolving to 1.2.0.
 
 # 1.2.0
 

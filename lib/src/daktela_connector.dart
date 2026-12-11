@@ -410,8 +410,8 @@ class DaktelaConnector {
   /// number of backslashes, so not to a quote that belongs to text inside it, and to the end of the text if there is
   /// no such quote. A quote that opens the value of a sensitive pair (`token="`) doesn't end it either: that pair is
   /// inside the value (`password="a token="..."`), or the quote before it was never closed. Any other value runs as
-  /// far as [unquoted] matches. Linear: the backslashes counted before each quote are different ones, and a name is
-  /// only looked at before a quote.
+  /// far as [unquoted] matches, and on through a quoted value it runs into that belongs to a sensitive pair. Linear: the
+  /// backslashes counted before each quote are different ones, and a name is only looked at before a quote.
   static int _valueEnd(String text, int start, RegExp unquoted) {
     var quote = start;
     while (quote < text.length && text.codeUnitAt(quote) == _backslash) {
@@ -433,7 +433,19 @@ class DaktelaConnector {
       }
       return text.length;
     }
-    return unquoted.matchAsPrefix(text, start)!.end;
+    var end = unquoted.matchAsPrefix(text, start)!.end;
+    // An unquoted value can run over another pair up to the quote that opens its value (`apikey=XYZ;password="..."`).
+    // If that pair is sensitive, its quoted value is read on as part of this one.
+    var equals = end;
+    while (equals > start && text.codeUnitAt(equals - 1) == _backslash) {
+      equals--;
+    }
+    equals--;
+    var quoted = end < text.length && (text.codeUnitAt(end) == _doubleQuote || text.codeUnitAt(end) == _singleQuote);
+    if (quoted && equals >= start && text.codeUnitAt(equals) == _equalsSign && _isSensitivePair(text, equals, start)) {
+      return _valueEnd(text, equals + 1, unquoted);
+    }
+    return end;
   }
 
   static const _backslash = 0x5C;
