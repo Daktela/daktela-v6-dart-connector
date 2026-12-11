@@ -378,8 +378,9 @@ void main() {
 
   test('a value that opens with a quote, as is, JSON-escaped or encoded, is redacted up to its closing quote', () async {
     configure();
-    // Uri.https encodes ' as %27, at the depth of the =; the query map is logged decoded.
-    await connector.get('users.json', queryParameters: {'next': "/login?password='lq-1 b'&take=5"});
+    // Uri.https encodes ' as %27, at the depth of the =, and the & inside the quotes as %26; the query map is logged
+    // decoded.
+    await connector.get('users.json', queryParameters: {'next': "/login?password='lq-1&lq-1b'&take=5"});
     // In JSON-encoded text the quote is escaped (\").
     await connector.post('notes.json', payload: {'next': '%2Fx%3Fpassword%3D"lq-2 b"%26kept-1'});
     // Checked before configure() below clears the logs.
